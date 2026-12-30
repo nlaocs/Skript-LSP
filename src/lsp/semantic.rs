@@ -302,6 +302,7 @@ pub(super) struct Document {
     name_edit_certificate: Option<parser_wasm::host::StaticNameRenameCertificate>,
     function_policy: skript_parser::FunctionVersionPolicy,
     unknown_variable_scopes: HashSet<u64>,
+    local_scopes: HashMap<u64, TextRange>,
     unavailable: Vec<TextRange>,
     native_owner: Option<String>,
     source: Arc<str>,
@@ -591,6 +592,7 @@ impl Document {
             name_edit_certificate: None,
             function_policy: skript_parser::FunctionVersionPolicy::default(),
             unknown_variable_scopes: HashSet::new(),
+            local_scopes: HashMap::new(),
             unavailable: Vec::new(),
             source,
             lines,
@@ -640,7 +642,27 @@ impl Document {
             shared_isolated:false,
             guards:guards::State::default(),
         };
+        // Each execution scope starts at an AST root, but its source extent
+        // includes even statements or operands missing from the semantic index.
+        let raw_scopes = raw_tree
+            .roots
+            .iter()
+            .filter_map(|id| {
+                let raw = raw_tree.get(*id)?;
+                Some((
+                    raw.code_span.as_ref()?.virtual_range.start,
+                    raw.span.virtual_range,
+                ))
+            })
+            .collect::<HashMap<_, _>>();
         for root in &ast.roots {
+            if let Some(node) = engine.nodes.get(root)
+                && let Some(header) = engine.exact(node)
+                && let Some(&scope) = raw_scopes.get(&header.start)
+                && header.end <= scope.end
+            {
+                engine.document.local_scopes.insert(*root, scope);
+            }
             let mut facts = Facts::new();
             engine.node(*root, *root, &mut facts)?;
         }

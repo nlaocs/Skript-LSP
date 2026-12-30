@@ -219,6 +219,7 @@ impl Document {
         }
         if !self.project_complete
             || !self.rename_complete
+            || !self.is_current()
             || self.unknown_variable_scopes.contains(&identity.key.scope)
         {
             return Err(
@@ -238,6 +239,11 @@ impl Document {
             );
         }
         let old_name = &identity.key.name;
+        let mut uncovered = self
+            .local_scopes
+            .get(&identity.key.scope)
+            .and_then(|&scope| crate::lsp::completion::local_variable_spans(&self.source, scope))
+            .ok_or("Cannot verify local variable boundaries in this execution scope")?;
         let mut edits = Vec::new();
         for occurrence in &self.occurrences {
             let Reference::Variable {
@@ -255,6 +261,11 @@ impl Document {
             }
             if candidate.alias.is_none() {
                 return Err("A potential case alias in this scope cannot be excluded under the unknown runtime case policy".into());
+            }
+            // A parser may have consumed several operands as one static name.
+            // Only exact, independently delimited occurrences cover source sites.
+            if !uncovered.remove(&occurrence.range) && candidate.edit_range.is_some() {
+                return Err("A local edit does not match its source boundaries".into());
             }
             if candidate.key.name == *old_name {
                 let range = candidate.edit_range.ok_or("A bound occurrence has no certified editable name; parameter and named-call bindings require additional source evidence")?;
@@ -285,7 +296,7 @@ impl Document {
         }
         edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
         edits.dedup();
-        if edits.is_empty() {
+        if !uncovered.is_empty() || edits.is_empty() {
             return Err("No complete variable edit set is available".into());
         }
         // Source aliases may never make one range edit a different symbol.

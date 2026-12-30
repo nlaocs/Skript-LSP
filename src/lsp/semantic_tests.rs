@@ -1673,6 +1673,52 @@ fn arithmetic_operands_have_separate_original_variable_spans() {
 }
 
 #[test]
+fn local_rename_requires_every_source_site_in_its_scope() {
+    let catalog = crate::lsp::test_support::runtime_catalog();
+    let mut host = crate::new_parser_host(parser_wasm::HostConfig {
+        syntax_catalog: Some(Arc::clone(&catalog)),
+        runtime_profile: parser_wasm::RuntimeProfile {
+            skript_version: Some("2.15.4".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let source: Arc<str> = Arc::from(
+        "on load:\n    set {_a} to 7 # {_a}\n    send \"{_a} %{_a}%\" to console\non join:\n    send {_a}\n",
+    );
+    let uri: Uri = "file:///coverage/local.sk".parse().unwrap();
+    let result = host
+        .parse_document(
+            parser_wasm::DocumentParseRequest::new(
+                "file:///coverage",
+                uri.as_str(),
+                1,
+                source.clone(),
+            ),
+            Default::default(),
+        )
+        .unwrap();
+    let mut document = Document::from_result(&result, source.clone(), uri, catalog).unwrap();
+    let at = Position::new(1, 10);
+    let plan = document
+        .rename_plan(at, &[], Some("renamed"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.edits.len(), 2);
+    assert_eq!(plan.edits[1].range.start, Position::new(2, 18));
+
+    // Losing a read in the semantic index must not authorize a partial edit.
+    let read = source.find("%{_a}").unwrap() + 1;
+    document
+        .occurrences
+        .retain(|occurrence| occurrence.range.start != read);
+    assert_eq!(document.references_at(at, &[], true).len(), 1);
+    assert!(document.rename_plan(at, &[], None).is_err());
+    assert!(document.rename_plan(at, &[], Some("renamed")).is_err());
+}
+
+#[test]
 fn document_symbols_require_the_current_sealed_presentation_record() {
     let catalog=crate::lsp::test_support::runtime_catalog();
     let mut host=crate::new_parser_host(parser_wasm::HostConfig {

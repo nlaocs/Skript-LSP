@@ -1584,6 +1584,35 @@ fn lexical_context(text: &str) -> Lexical {
     cursor.state()
 }
 
+/// Possible local variable spans, independent of the selected expression tree.
+/// A lexical match can veto an edit, but cannot authorize one.
+pub(super) fn local_variable_spans(source: &str, scope: TextRange) -> Option<HashSet<TextRange>> {
+    let mut spans = HashSet::new();
+    let mut base = scope.start;
+    for line in source
+        .get(scope.start..scope.end)?
+        .split_inclusive(['\r', '\n'])
+    {
+        let mut cursor = cursor::LexicalCursor::new(line);
+        while let Some(event) = cursor.next() {
+            if let Lexical::Variable(start) = event.state
+                && event.character == '}'
+                && matches!(cursor.state(), Lexical::Code(_))
+                && line[start + 1..event.offset]
+                    .trim_start_matches(|c: char| c <= ' ')
+                    .starts_with('_')
+            {
+                spans.insert(TextRange::new(base + start, base + event.offset + 1));
+            }
+        }
+        if !matches!(cursor.state(), Lexical::Code(false) | Lexical::Comment) {
+            return None;
+        }
+        base += line.len();
+    }
+    Some(spans)
+}
+
 #[cfg(test)]
 impl Document {
     pub fn test_fixture(source: Arc<str>) -> Self {
