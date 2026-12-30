@@ -302,7 +302,7 @@ pub(super) struct Document {
     name_edit_certificate: Option<parser_wasm::host::StaticNameRenameCertificate>,
     function_policy: skript_parser::FunctionVersionPolicy,
     unknown_variable_scopes: HashSet<u64>,
-    local_scopes: HashMap<u64, TextRange>,
+    local_scopes: HashMap<u64, Vec<TextRange>>,
     unavailable: Vec<TextRange>,
     native_owner: Option<String>,
     source: Arc<str>,
@@ -649,19 +649,27 @@ impl Document {
             .iter()
             .filter_map(|id| {
                 let raw = raw_tree.get(*id)?;
-                Some((
-                    raw.code_span.as_ref()?.virtual_range.start,
-                    raw.span.virtual_range,
-                ))
+                Some((raw.code_span.as_ref()?.virtual_range.start, raw))
             })
             .collect::<HashMap<_, _>>();
         for root in &ast.roots {
             if let Some(node) = engine.nodes.get(root)
                 && let Some(header) = engine.exact(node)
                 && let Some(&scope) = raw_scopes.get(&header.start)
-                && header.end <= scope.end
+                && header.end <= scope.line.span.virtual_range.end
             {
-                engine.document.local_scopes.insert(*root, scope);
+                // Only RawTree knows whether this version treats a line as
+                // part of a block comment. Keep its original code columns.
+                let mut code = Vec::new();
+                let mut pending = vec![scope.id];
+                while let Some(id) = pending.pop() {
+                    let raw = raw_tree.get(id).ok_or("missing raw scope member")?;
+                    if let Some(span) = &raw.code_span {
+                        code.push(span.virtual_range);
+                    }
+                    pending.extend_from_slice(&raw.children);
+                }
+                engine.document.local_scopes.insert(*root, code);
             }
             let mut facts = Facts::new();
             engine.node(*root, *root, &mut facts)?;
@@ -1582,7 +1590,10 @@ impl Engine<'_,'_> {
         } else if node.kind == SyntaxKind::Expression
             && self.witnessed_nodes.contains(&node.id)
             && node.syntax_id.starts_with("parser:arithmetic.")
-            && node.summary.as_ref().is_some_and(|s| s.kind == "arithmetic")
+            && node
+                .summary
+                .as_ref()
+                .is_some_and(|s| s.kind == "arithmetic")
             && let [left, right] = nonbody.as_slice()
             && left != right
             && body.is_empty()

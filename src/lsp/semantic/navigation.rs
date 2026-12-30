@@ -242,7 +242,7 @@ impl Document {
         let mut uncovered = self
             .local_scopes
             .get(&identity.key.scope)
-            .and_then(|&scope| crate::lsp::completion::local_variable_spans(&self.source, scope))
+            .and_then(|code| crate::lsp::completion::local_variable_spans(&self.source, code))
             .ok_or("Cannot verify local variable boundaries in this execution scope")?;
         let mut edits = Vec::new();
         for occurrence in &self.occurrences {

@@ -1685,7 +1685,7 @@ fn local_rename_requires_every_source_site_in_its_scope() {
     })
     .unwrap();
     let source: Arc<str> = Arc::from(
-        "on load:\n    set {_a} to 7 # {_a}\n    send \"{_a} %{_a}%\" to console\non join:\n    send {_a}\n",
+        "on load:\n    set {_a} to 7 # {_a}\n    send \"{_a} %{_a}%\" to console\n    ###\n    send {_a} to console\n    ###\non join:\n    send {_a}\n",
     );
     let uri: Uri = "file:///coverage/local.sk".parse().unwrap();
     let result = host

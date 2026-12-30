@@ -1586,13 +1586,10 @@ fn lexical_context(text: &str) -> Lexical {
 
 /// Possible local variable spans, independent of the selected expression tree.
 /// A lexical match can veto an edit, but cannot authorize one.
-pub(super) fn local_variable_spans(source: &str, scope: TextRange) -> Option<HashSet<TextRange>> {
+pub(super) fn local_variable_spans(source: &str, code: &[TextRange]) -> Option<HashSet<TextRange>> {
     let mut spans = HashSet::new();
-    let mut base = scope.start;
-    for line in source
-        .get(scope.start..scope.end)?
-        .split_inclusive(['\r', '\n'])
-    {
+    for range in code {
+        let line = source.get(range.start..range.end)?;
         let mut cursor = cursor::LexicalCursor::new(line);
         while let Some(event) = cursor.next() {
             if let Lexical::Variable(start) = event.state
@@ -1602,13 +1599,15 @@ pub(super) fn local_variable_spans(source: &str, scope: TextRange) -> Option<Has
                     .trim_start_matches(|c: char| c <= ' ')
                     .starts_with('_')
             {
-                spans.insert(TextRange::new(base + start, base + event.offset + 1));
+                spans.insert(TextRange::new(
+                    range.start + start,
+                    range.start + event.offset + 1,
+                ));
             }
         }
-        if !matches!(cursor.state(), Lexical::Code(false) | Lexical::Comment) {
+        if !matches!(cursor.state(), Lexical::Code(false)) {
             return None;
         }
-        base += line.len();
     }
     Some(spans)
 }
