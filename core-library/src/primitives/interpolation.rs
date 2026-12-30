@@ -197,16 +197,13 @@ impl<'a> Container<'a> {
         }
         if payload.active_type.is_none()
             && payload.allow_expressions
-            && text.len() >= 3
-            && text.starts_with('{')
-            && text.ends_with('}')
-            && variable::is_valid_variable_name_body(&text[1..text.len() - 1], true)
+            && let Some(body) = variable::braced_body(text)
         {
             return Some(Self {
                 kind: "variable-name",
                 parser_id: "core.variable",
                 leaf_kind: ExpressionLeafKind::Variable,
-                body: &text[1..text.len() - 1],
+                body,
                 body_offset: 1,
             });
         }

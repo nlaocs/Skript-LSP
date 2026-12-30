@@ -1579,6 +1579,23 @@ impl Engine<'_,'_> {
                     .collect(),
                 complete: true,
             })
+        } else if node.kind == SyntaxKind::Expression
+            && self.witnessed_nodes.contains(&node.id)
+            && node.syntax_id.starts_with("parser:arithmetic.")
+            && node.summary.as_ref().is_some_and(|s| s.kind == "arithmetic")
+            && let [left, right] = nonbody.as_slice()
+            && left != right
+            && body.is_empty()
+        {
+            // ArithmeticChain reads its left operand first. A failed nested
+            // chain can skip the right operand, so only certify the prefix.
+            Some(EvaluationPlan {
+                steps: vec![EvaluationStep {
+                    child: *left,
+                    preserve_types: None,
+                }],
+                complete: false,
+            })
         } else {
             operand_prefix(node, &body, &self.nodes, self.evaluation_context.as_ref())
         };

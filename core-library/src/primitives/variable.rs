@@ -14,15 +14,10 @@ pub(super) fn parse(
     text: &str,
     end: u64,
 ) -> Option<ExpressionLeafCandidate> {
-    if !payload.allow_expressions
-        || text.len() < 3
-        || !text.starts_with('{')
-        || !text.ends_with('}')
-        || !is_valid_variable_name_body(&text[1..text.len() - 1], true)
-    {
+    if !payload.allow_expressions {
         return None;
     }
-    let body = &text[1..text.len() - 1];
+    let body = braced_body(text)?;
     // Interpolated names must own their parsed child Expressions. The
     // interpolation provider creates those before publishing the same schema.
     if !percent_expression_ranges(normalized_name(body))?.is_empty() {
@@ -162,6 +157,18 @@ fn name_template(body: &str) -> Option<VariableData> {
     Some(VariableData { scope, name: parts })
 }
 
+/// Both leaf providers must consume exactly one pair of outer delimiters.
+/// Braces in an embedded expression belong to the child parser.
+pub(super) fn braced_body(text: &str) -> Option<&str> {
+    let body = text.strip_prefix('{')?.strip_suffix('}')?;
+    let name = normalized_name(body);
+    let ranges = percent_expression_ranges(name)?;
+    if contains_outside(name, "}", &ranges) || contains_outside(name, "{", &ranges) {
+        return None;
+    }
+    valid_name(name, true, &ranges).then_some(body)
+}
+
 /// Mirrors Skript's `Variable.isValidVariableName` checks which affect parsing.
 ///
 /// Skript deliberately permits arbitrary text in a variable name. The checks
@@ -170,14 +177,19 @@ fn name_template(body: &str) -> Option<VariableData> {
 /// upstream implementation reports that case as a warning only.
 pub(super) fn is_valid_variable_name_body(body: &str, allow_list_variable: bool) -> bool {
     let name = normalized_name(body);
+    percent_expression_ranges(name)
+        .is_some_and(|ranges| valid_name(name, allow_list_variable, &ranges))
+}
+
+fn valid_name(
+    name: &str,
+    allow_list_variable: bool,
+    protected_ranges: &[std::ops::Range<usize>],
+) -> bool {
     if name.is_empty() {
         return false;
     }
-    let Some(protected_ranges) = percent_expression_ranges(name) else {
-        return false;
-    };
-
-    let has_separator = contains_outside(name, SEPARATOR, &protected_ranges);
+    let has_separator = contains_outside(name, SEPARATOR, protected_ranges);
     if !allow_list_variable && has_separator {
         return false;
     }
@@ -188,7 +200,7 @@ pub(super) fn is_valid_variable_name_body(body: &str, allow_list_variable: bool)
     let asterisks = name
         .char_indices()
         .filter_map(|(index, character)| {
-            (character == '*' && !is_protected(index, &protected_ranges)).then_some(index)
+            (character == '*' && !is_protected(index, protected_ranges)).then_some(index)
         })
         .collect::<Vec<_>>();
     if !asterisks.is_empty() {
@@ -201,7 +213,7 @@ pub(super) fn is_valid_variable_name_body(body: &str, allow_list_variable: bool)
         if !valid_list {
             return false;
         }
-    } else if contains_outside(name, "::::", &protected_ranges) {
+    } else if contains_outside(name, "::::", protected_ranges) {
         return false;
     }
 
@@ -278,6 +290,36 @@ fn percent_expression_ranges(input: &str) -> Option<Vec<std::ops::Range<usize>>>
 #[cfg(test)]
 mod tests {
     use super::is_valid_variable_name_body;
+
+    #[test]
+    fn braced_candidates_end_before_a_second_operand() {
+        for text in [
+            "{_a}{_b}",
+            "{_a} + {_b}",
+            "{_a}, {_b}",
+            "{_a} unknown {_b}",
+            "{_a} <~> {_b}",
+            "{_a} + {_items::%{_b}%}",
+            "{_a",
+            "{_a::%{_b}%",
+        ] {
+            assert_eq!(super::braced_body(text), None, "{text}");
+        }
+        for text in [
+            "{_a}",
+            "{_items::*}",
+            "{_a + b}",
+            "{_items::%{_index::%{_a}%}%}",
+            r#"{_items::%"{key}"%}"#,
+            "{_literal%%name}",
+        ] {
+            assert_eq!(
+                super::braced_body(text),
+                Some(&text[1..text.len() - 1]),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn scalar_local_name_geometry_preserves_java_trim_and_local_prefix() {
