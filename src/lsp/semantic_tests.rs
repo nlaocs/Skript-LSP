@@ -1718,6 +1718,138 @@ fn local_rename_requires_every_source_site_in_its_scope() {
     assert!(document.rename_plan(at, &[], Some("renamed")).is_err());
 }
 
+fn check_local_identity(variable: &str, reported: &str, prefix: bool, expected_edits: usize) {
+    let catalog = crate::lsp::test_support::runtime_catalog();
+    let mut host = crate::new_parser_host(parser_wasm::HostConfig {
+        syntax_catalog: Some(Arc::clone(&catalog)),
+        runtime_profile: parser_wasm::RuntimeProfile {
+            skript_version: Some("2.15.4".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let source: Arc<str> =
+        "on load:\n    set {_a} to 7\n    set {_ab} to 2\n    set {_v} to {_a} + {_ab}\n".into();
+    let uri: Uri = "file:///coverage/identity.sk".parse().unwrap();
+    let mut result = host
+        .parse_document(
+            parser_wasm::DocumentParseRequest::new(
+                "file:///coverage",
+                uri.as_str(),
+                1,
+                source.clone(),
+            ),
+            Default::default(),
+        )
+        .unwrap();
+    let at = Position::new(1, 10);
+    let import = |result: &DocumentParseResult| {
+        Document::from_result(result, source.clone(), uri.clone(), catalog.clone()).unwrap()
+    };
+    let mut indexed = import(&result);
+    let plan = indexed
+        .rename_plan(at, &[], Some("renamed"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.edits.len(), 2);
+    assert_eq!(plan.edits[1].range.start, Position::new(3, 18));
+
+    let start = source.rfind(variable).unwrap();
+    let occurrence = indexed
+        .occurrences
+        .iter_mut()
+        .find(|o| o.range.start == start)
+        .unwrap();
+    let original = occurrence.clone();
+    let Reference::Variable { identity, .. } = &mut occurrence.reference else {
+        panic!("expected a variable");
+    };
+    identity.key.name = reported.into();
+    identity.alias = Some(reported.to_ascii_lowercase());
+    identity.edit_range = prefix.then(|| TextRange::new(start + 2, start + 3));
+
+    let node = result
+        .ast
+        .nodes
+        .iter_mut()
+        .find(|node| node.text == variable && exact_span(&node.span).unwrap().start == start)
+        .unwrap();
+    let record = node
+        .summary
+        .as_mut()
+        .unwrap()
+        .public_data
+        .iter_mut()
+        .find(|record| record.schema_id == IDENTITY)
+        .unwrap();
+    let mut data: serde_json::Value = serde_json::from_str(&record.json).unwrap();
+    data["name"] = json!(reported);
+    data["aliasKey"] = json!(reported.to_ascii_lowercase());
+    if prefix {
+        data["nameRange"]["end"] = json!(3);
+    } else {
+        data.as_object_mut().unwrap().remove("nameRange");
+    }
+    record.json = data.to_string();
+
+    // Tampering after parsing must invalidate the host's witness.
+    let tampered = import(&result);
+    // Also check the projection itself, as if the provider had issued this claim.
+    let mut projected = Document::from_ast(
+        source.clone(),
+        uri,
+        catalog,
+        &result.ast,
+        &result.raw_tree,
+        vec![],
+        vec![],
+        None,
+        Some(&result.source),
+        result.ast.nodes.iter().map(|node| node.id).collect(),
+        vec![],
+        None,
+    )
+    .unwrap();
+    projected.rename_complete = true;
+    projected.name_edit_certificate = result.static_name_rename.clone();
+
+    let check = |document: &Document, count: usize| {
+        for name in [None, Some("renamed")] {
+            let plan = document.rename_plan(at, &[], name).ok().flatten();
+            assert_eq!(
+                plan.as_ref().map(|p| p.edits.len()),
+                (count > 0).then_some(count)
+            );
+        }
+    };
+    check(&tampered, 0);
+    check(&projected, expected_edits);
+    check(&indexed, expected_edits);
+    if expected_edits == 0 {
+        // An earlier valid claim must not hide another one at the same site.
+        indexed.occurrences.insert(0, original);
+        check(&indexed, 0);
+    }
+}
+
+#[test]
+fn local_rename_rejects_a_different_name_without_an_edit() {
+    check_local_identity("{_a}", "b", false, 0);
+}
+
+#[test]
+fn local_rename_rejects_an_identifier_prefix() {
+    check_local_identity("{_ab}", "a", true, 0);
+}
+
+#[test]
+fn local_rename_distinguishes_missing_and_invalid_ranges_on_other_bindings() {
+    check_local_identity("{_ab}", "ab", false, 2);
+    check_local_identity("{_ab}", "ab", true, 0);
+    check_local_identity("{_a}", "a", false, 0);
+}
+
 #[test]
 fn document_symbols_require_the_current_sealed_presentation_record() {
     let catalog=crate::lsp::test_support::runtime_catalog();

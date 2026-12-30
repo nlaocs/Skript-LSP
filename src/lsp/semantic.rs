@@ -2194,6 +2194,10 @@ impl Engine<'_,'_> {
                     && self.document.source.get(start..end) == Some(data.name.as_str()))
                 .then_some(TextRange::new(start, end))
             });
+            // An invalid claim is not the same as an omitted edit (e.g. a list element).
+            if data.scope == "local" && data.name_range.is_some() && edit_range.is_none() {
+                self.document.unknown_variable_scopes.insert(scope);
+            }
             let mut identity = identity_data(data, scope, node.syntax_context)?;
             identity.edit_range = edit_range;
             Some(identity)

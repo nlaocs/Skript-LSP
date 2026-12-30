@@ -239,11 +239,12 @@ impl Document {
             );
         }
         let old_name = &identity.key.name;
-        let mut uncovered = self
+        let sites = self
             .local_scopes
             .get(&identity.key.scope)
             .and_then(|code| crate::lsp::completion::local_variable_spans(&self.source, code))
             .ok_or("Cannot verify local variable boundaries in this execution scope")?;
+        let mut covered = HashSet::new();
         let mut edits = Vec::new();
         for occurrence in &self.occurrences {
             let Reference::Variable {
@@ -264,14 +265,17 @@ impl Document {
             }
             // A parser may have consumed several operands as one static name.
             // Only exact, independently delimited occurrences cover source sites.
-            if !uncovered.remove(&occurrence.range) && candidate.edit_range.is_some() {
+            if sites.contains(&occurrence.range) {
+                if !covered.insert(occurrence.range)
+                    || !matches_local_source(&self.source, occurrence.range, candidate)
+                {
+                    return Err("A local identity or edit does not match its whole name".into());
+                }
+            } else if candidate.edit_range.is_some() {
                 return Err("A local edit does not match its source boundaries".into());
             }
             if candidate.key.name == *old_name {
                 let range = candidate.edit_range.ok_or("A bound occurrence has no certified editable name; parameter and named-call bindings require additional source evidence")?;
-                if self.source.get(range.start..range.end) != Some(old_name.as_str()) {
-                    return Err("A variable name range does not match its static identity".into());
-                }
                 edits.push(Location::new(
                     self.uri.clone(),
                     self.lines.range(&self.source, range)?,
@@ -296,7 +300,7 @@ impl Document {
         }
         edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
         edits.dedup();
-        if !uncovered.is_empty() || edits.is_empty() {
+        if covered.len() != sites.len() || edits.is_empty() {
             return Err("No complete variable edit set is available".into());
         }
         // Source aliases may never make one range edit a different symbol.
@@ -327,6 +331,27 @@ impl Document {
             edits,
         }))
     }
+}
+
+/// Check an independently delimited local, even if the provider reports another
+/// binding. Only the provider can supply an edit, never this source check.
+fn matches_local_source(source: &str, outer: TextRange, identity: &Identity) -> bool {
+    let body = &source[outer.start + 1..outer.end - 1];
+    let padding = |c: char| c <= ' '; // Java String.trim
+    let Some(local) = body.trim_start_matches(padding).strip_prefix('_') else {
+        return false;
+    };
+    let unpadded = local.trim_start_matches(padding);
+    let name = unpadded.trim_end_matches(padding);
+    if let Some(edit) = identity.edit_range {
+        let start = outer.end - 1 - unpadded.len();
+        return !identity.list
+            && ascii_identifier(name)
+            && identity.key.name == name
+            && edit == TextRange::new(start, start + name.len());
+    }
+    // Static variable strings unescape doubled percent signs at runtime.
+    identity.key.name == name.replace("%%", "%")
 }
 
 fn ascii_identifier(name: &str) -> bool {

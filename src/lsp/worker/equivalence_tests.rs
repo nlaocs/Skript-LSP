@@ -154,6 +154,24 @@ fn local_definitions_do_not_replace_lost_reaching_proof_with_future_assignments(
 }
 
 #[test]
+fn local_rename_preserves_padding_and_unrelated_parameters() {
+    let source = "function padded(other: number) :: number:\n    set { _ _A } to {_other}\n    return {__A}\n";
+    let result = analyze(&mut analyzer(), source, 1);
+    let document = result.semantic.as_ref().unwrap();
+    let at = position(source, source.find("_A").unwrap());
+    let plan = document
+        .rename_plan(at, &[], Some("renamed"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.placeholder, "_A");
+    assert_eq!(plan.edits.len(), 2);
+    for (edit, (start, _)) in plan.edits.iter().zip(source.match_indices("_A")) {
+        assert_eq!(edit.range.start, position(source, start));
+        assert_eq!(edit.range.end, position(source, start + 2));
+    }
+}
+
+#[test]
 fn local_rename_refuses_case_alias_dynamic_list_and_parameter_bindings() {
     for source in [
         "on join:\n    set {_item} to 1\n    send {_ITEM}\n",

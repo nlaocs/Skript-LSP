@@ -165,6 +165,73 @@ fn invalid_expressions_cannot_hide_local_reads() {
 }
 
 #[test]
+fn local_rename_distinguishes_whole_names_and_list_families() {
+    let mut client = client(true);
+    let at = Position::new(1, 10);
+    let read = Position::new(3, 18);
+    for (i, other) in [
+        "ab",
+        "ab::slot",
+        "items::*",
+        "a::slot",
+        "renamed::slot",
+        "A",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rhs = if other == "ab" {
+            "{_a} + {_ab}"
+        } else {
+            "{_a}"
+        };
+        let text = source("a", rhs).replace("set {_b}", &format!("set {{_{other}}}"));
+        let version = i as i32 + 1;
+        if i == 0 {
+            client.open(version, &text);
+        } else {
+            client.change(version, &text);
+        }
+        assert!(
+            client.diagnostics(version).diagnostics.is_empty(),
+            "{other}"
+        );
+        if matches!(other, "a::slot" | "A") {
+            assert_refused(&mut client, at);
+        } else {
+            assert_eq!(
+                query(&mut client, "prepareRename", at)
+                    .response_result
+                    .unwrap()["placeholder"],
+                "a"
+            );
+            let result = query(&mut client, "rename", at).response_result;
+            if other == "renamed::slot" {
+                assert!(result.is_err());
+            } else {
+                let change = &result.unwrap()["documentChanges"][0];
+                assert_eq!(change["textDocument"]["version"], version);
+                assert_eq!(
+                    change["edits"],
+                    json!([
+                        {"range":span(at,1),"newText":"renamed"},
+                        {"range":span(read,1),"newText":"renamed"}
+                    ])
+                );
+            }
+        }
+        assert!(
+            client.completion(4, read.line, read.character)["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["label"] == "{_a}")
+        );
+    }
+    client.finish();
+}
+
+#[test]
 fn local_rename_rechecks_versioned_edits_and_collisions() {
     let at = Position::new(1, 10);
     let original = source("a", "{_a}");
