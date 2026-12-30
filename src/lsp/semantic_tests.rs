@@ -1624,6 +1624,55 @@ fn option_expansion_keeps_exact_binding_hovers_and_write_hints() {
 }
 
 #[test]
+fn arithmetic_operands_have_separate_original_variable_spans() {
+    let catalog = crate::lsp::test_support::runtime_catalog();
+    let mut host = crate::new_parser_host(parser_wasm::HostConfig {
+        syntax_catalog: Some(catalog),
+        runtime_profile: parser_wasm::RuntimeProfile {
+            skript_version: Some("2.15.4".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    for (revision, op) in ["+", "-", "*"].into_iter().enumerate() {
+        let rhs = format!("{{_a}} {op} {{_b}}");
+        let source = format!(
+            "on load:\n    set {{_a}} to 7\n    set {{_b}} to 2\n    set {{_v}} to {rhs}\n"
+        );
+        let result = host
+            .parse_document(
+                parser_wasm::DocumentParseRequest::new(
+                    "file:///arithmetic",
+                    "file:///arithmetic/local.sk",
+                    revision as u64 + 1,
+                    source.as_str(),
+                ),
+                Default::default(),
+            )
+            .unwrap();
+        let start = source.find(&rhs).unwrap();
+        let nodes = &result.ast.nodes;
+        let root = nodes.iter().find(|n| n.text == rhs).unwrap();
+        assert_eq!(
+            exact_span(&root.span),
+            Some(TextRange::new(start, start + rhs.len()))
+        );
+        assert_eq!(root.summary.as_ref().unwrap().kind, "arithmetic", "{rhs}");
+        assert_eq!(root.children.len(), 2);
+        for (&id, offset) in root.children.iter().zip([start, start + 7]) {
+            let child = nodes.iter().find(|n| n.id == id).unwrap();
+            assert_eq!(child.summary.as_ref().unwrap().kind, "variable");
+            assert_eq!(
+                exact_span(&child.span),
+                Some(TextRange::new(offset, offset + 4))
+            );
+            assert_eq!(child.text, source[offset..offset + 4]);
+        }
+    }
+}
+
+#[test]
 fn document_symbols_require_the_current_sealed_presentation_record() {
     let catalog=crate::lsp::test_support::runtime_catalog();
     let mut host=crate::new_parser_host(parser_wasm::HostConfig {

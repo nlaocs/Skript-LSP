@@ -14,6 +14,9 @@ use std::{
 };
 use tempfile::{NamedTempFile, TempDir};
 
+#[path = "lsp_stdio/local_rename.rs"]
+mod local_rename;
+
 // This is a protocol/process hang guard, not an analysis latency assertion.
 const TIMEOUT: Duration = Duration::from_secs(120);
 const HEALTHY: &str = "on load:\n    send 1 to console\n";
