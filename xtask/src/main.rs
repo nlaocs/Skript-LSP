@@ -3,10 +3,14 @@
 //! Commands compile guest crates, convert core modules to Component Model artifacts,
 //! validate exports, and place generated files in `artifacts/`.
 
-use anyhow::{Context, Result, bail};
+#[path = "../../bundled-core/artifact.rs"]
+mod artifact;
+
+use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use wit_component::{ComponentEncoder, DecodedWasm};
@@ -145,7 +149,38 @@ fn main() -> Result<()> {
 }
 
 fn build_core_library() -> Result<()> {
-    build_components(&[&CORE_LIBRARY])
+    let root = workspace_root()?;
+    let output = root.join(artifact::COMPONENT);
+    let receipt = root.join(artifact::RECEIPT);
+    fs::create_dir_all(root.join("artifacts"))?;
+    // Leave the last component intact on failure, but never certify it as
+    // the result of a new, interrupted build.
+    replace(&receipt, b"building\n")?;
+    let inputs = artifact::inputs(&root)?;
+    let target = compile(&root, &[&CORE_LIBRARY])?;
+    let bytes = encode_component(&target, &CORE_LIBRARY)?;
+    ensure!(
+        artifact::inputs(&root)? == inputs,
+        "CoreLibrary inputs changed during compilation"
+    );
+    // Publish the hashes first. Until the atomic component replacement, the
+    // old bytes fail verification unless they already equal this build.
+    let unchanged = fs::read(&output).is_ok_and(|old| old == bytes);
+    replace(&receipt, artifact::receipt(&inputs, &bytes).as_bytes())?;
+    if !unchanged {
+        replace(&output, &bytes)?;
+    }
+    artifact::verify(&root)?;
+    println!("CoreLibrary component: {}", output.display());
+    Ok(())
+}
+
+fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    file.write_all(bytes)?;
+    file.persist(path)
+        .with_context(|| format!("publishing {}", path.display()))?;
+    Ok(())
 }
 
 fn build_test_components() -> Result<()> {
@@ -168,12 +203,25 @@ fn build_test_components() -> Result<()> {
 }
 
 fn build_components(specs: &[&ComponentSpec]) -> Result<()> {
+    let root = workspace_root()?;
+    let target = compile(&root, specs)?;
+    let dir = root.join("artifacts");
+    fs::create_dir_all(&dir)?;
+    for spec in specs {
+        let path = dir.join(spec.artifact_name);
+        replace(&path, &encode_component(&target, spec)?)?;
+        println!("{} component: {}", spec.display_name, path.display());
+    }
+    Ok(())
+}
+
+fn compile(root: &Path, specs: &[&ComponentSpec]) -> Result<PathBuf> {
     let first = specs
         .first()
         .context("at least one parser addon component must be requested")?;
-    let root = workspace_root()?;
     let target_root = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
+        .map(std::path::absolute)
+        .transpose()?
         .unwrap_or_else(|| root.join("target"));
     let target_dir = if specs.len() == 1 {
         target_root.join(format!("{}-component", first.package))
@@ -182,7 +230,7 @@ fn build_components(specs: &[&ComponentSpec]) -> Result<()> {
     };
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let mut command = Command::new(cargo);
-    command.current_dir(&root).args(["build", "--locked"]);
+    command.current_dir(root).args(["build", "--locked"]);
     for spec in specs {
         command.args(["--package", spec.package]);
     }
@@ -200,13 +248,10 @@ fn build_components(specs: &[&ComponentSpec]) -> Result<()> {
         bail!("parser addon component build failed with {status}");
     }
 
-    for spec in specs {
-        publish_component(&root, &target_dir, spec)?;
-    }
-    Ok(())
+    Ok(target_dir)
 }
 
-fn publish_component(root: &Path, target_dir: &Path, spec: &ComponentSpec) -> Result<()> {
+fn encode_component(target_dir: &Path, spec: &ComponentSpec) -> Result<Vec<u8>> {
     let module_path = target_dir.join(TARGET).join(PROFILE).join(spec.module_name);
     let module = fs::read(&module_path).with_context(|| {
         format!(
@@ -227,22 +272,7 @@ fn publish_component(root: &Path, target_dir: &Path, spec: &ComponentSpec) -> Re
         .encode()
         .with_context(|| format!("failed to encode {} component", spec.display_name))?;
     validate_component(&component, spec.display_name)?;
-
-    let artifact_dir = root.join("artifacts");
-    fs::create_dir_all(&artifact_dir).context("failed to create artifact directory")?;
-    let artifact = artifact_dir.join(spec.artifact_name);
-    let temporary = artifact_dir.join(format!("{}.tmp", spec.artifact_name));
-    fs::write(&temporary, component)
-        .with_context(|| format!("failed to write temporary {} artifact", spec.display_name))?;
-    if artifact.exists() {
-        fs::remove_file(&artifact)
-            .with_context(|| format!("failed to replace old {} artifact", spec.display_name))?;
-    }
-    fs::rename(&temporary, &artifact)
-        .with_context(|| format!("failed to publish {} artifact", spec.display_name))?;
-
-    println!("{} component: {}", spec.display_name, artifact.display());
-    Ok(())
+    Ok(component)
 }
 
 fn workspace_root() -> Result<PathBuf> {
@@ -271,5 +301,36 @@ fn validate_component(component: &[u8], display_name: &str) -> Result<()> {
     if exports != expected {
         bail!("{display_name} exports {exports:?}, expected {expected:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn receipt_binds_the_component_and_its_build_inputs() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    for input in artifact::INPUTS {
+        let path = root.join(input);
+        if path.extension().is_some() {
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, input)?;
+        } else {
+            fs::create_dir_all(path)?;
+        }
+    }
+    let output = root.join(artifact::COMPONENT);
+    let receipt = root.join(artifact::RECEIPT);
+    fs::create_dir_all(root.join("artifacts"))?;
+    let inputs = artifact::inputs(root)?;
+    replace(&receipt, artifact::receipt(&inputs, b"old").as_bytes())?;
+    assert!(artifact::verify(root).is_err());
+    replace(&output, b"new")?;
+    assert!(artifact::verify(root).is_err());
+    replace(&receipt, artifact::receipt(&inputs, b"new").as_bytes())?;
+    assert_eq!(artifact::verify(root)?, b"new");
+    replace(&receipt, b"building\n")?;
+    assert!(artifact::verify(root).is_err());
+    replace(&receipt, artifact::receipt(&inputs, b"new").as_bytes())?;
+    fs::write(root.join("parser-wasm/wit/new.wit"), "changed")?;
+    assert!(artifact::verify(root).is_err());
     Ok(())
 }

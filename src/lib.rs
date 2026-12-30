@@ -3,14 +3,7 @@
 
 pub mod lsp;
 
-/// The mandatory CoreLibrary component bundled into the LSP executable.
-///
-/// A missing artifact is a compile-time error. Rebuild it with
-/// `cargo run -p xtask --locked -- build-core-library`.
-pub static CORE_LIBRARY_COMPONENT: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/artifacts/core-library.wasm"
-));
+pub use bundled_core::CORE_LIBRARY_COMPONENT;
 
 /// Returns the bytes of the mandatory CoreLibrary WebAssembly Component.
 ///
@@ -26,7 +19,7 @@ pub static CORE_LIBRARY_COMPONENT: &[u8] = include_bytes!(concat!(
 /// assert_eq!(&component[..4], b"\0asm");
 /// ~~~
 pub fn core_library_component() -> &'static [u8] {
-    CORE_LIBRARY_COMPONENT
+    bundled_core::core_library_component()
 }
 
 /// Creates the parser host with the mandatory bundled CoreLibrary loaded.
@@ -62,7 +55,7 @@ pub fn core_library_component() -> &'static [u8] {
 pub fn new_parser_host(
     config: parser_wasm::HostConfig,
 ) -> Result<parser_wasm::ParserHost, parser_wasm::HostError> {
-    parser_wasm::ParserHost::new(CORE_LIBRARY_COMPONENT, config)
+    bundled_core::new_parser_host(config)
 }
 
 #[cfg(test)]

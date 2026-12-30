@@ -4,12 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+bundled-core = { path = "../../bundled-core" }
 miette = { version = "=7.6.0", default-features = false, features = ["fancy-no-backtrace"] }
 parser-wasm = { path = "../../parser-wasm" }
 rustyline = { version = "=18.0.1", default-features = false }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.145", features = ["raw_value"] }
-skript-lsp = { path = "../.." }
 skript-parser = { path = "../../skript-parser" }
 ssg = { path = "../../ssg" }
 syntax-pattern-parser = { path = "../../syntax-pattern-parser" }

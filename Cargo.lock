@@ -121,6 +121,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bundled-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "parser-wasm",
+ "sha2",
+]
+
+[[package]]
 name = "bytes"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1551,6 +1560,7 @@ checksum = "d66dc143e6b11c1eddc06d5c423cfc97062865baf299914ab64caa38182078fe"
 name = "skript-lsp"
 version = "0.1.0"
 dependencies = [
+ "bundled-core",
  "crossbeam-channel",
  "html-escape",
  "lsp-server",
@@ -1586,12 +1596,12 @@ dependencies = [
 name = "skript-repl"
 version = "0.1.0"
 dependencies = [
+ "bundled-core",
  "miette",
  "parser-wasm",
  "rustyline",
  "serde",
  "serde_json",
- "skript-lsp",
  "skript-parser",
  "ssg",
  "syntax-pattern-parser",
@@ -2546,6 +2556,8 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "sha2",
+ "tempfile",
  "wit-component",
  "wit-parser 0.253.0",
 ]

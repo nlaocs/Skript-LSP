@@ -17,10 +17,12 @@ cargo run -p xtask --locked -- build-core-library
 
 ```text
 artifacts/core-library.wasm
+artifacts/core-library.sha256
 ```
 
-ルートの`skript-lsp` crateは`include_bytes!`でこのpathを埋め込むため、packageをcompile
-する前にartifactが存在しなければなりません。
+LSP と REPL は `bundled-core` を通して同じコンポーネントを埋め込みます。
+ビルド時にコンポーネントと生成元のファイルを上記のハッシュ値と照合します。
+生成元を変更したときや生成が中断されたときは、上記のコマンドを再実行してください。
 
 ### build-test-components
 
@@ -60,12 +62,16 @@ parser hostのintegration testがこれらのartifactを埋め込みます。
 5. `wit-component::ComponentEncoder`でcomponent metadataを埋め込む
 6. encode済みComponentを検証する
 7. parser-addonのexportだけが正確に存在することを要求する
-8. temporary artifactを書き、既存artifactを削除してからtemporary fileを
-   renameして配置する
+8. 同じディレクトリに作成した一時ファイルで成果物をアトミックに置き換える
+
+CoreLibrary の生成では、コンパイル前に以前のハッシュ値を無効にします。
+エンコードが成功したら、新しいハッシュ値を先に書き込みます。
+両方のハッシュ値が現在のファイルと一致したときだけ同梱できます。
 
 必要なexport:
 
 - `addon`
+- `semantic-transfer`
 - `hooks`
 - `text-macro`
 - `tree-macro`

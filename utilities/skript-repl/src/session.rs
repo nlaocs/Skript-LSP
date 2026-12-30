@@ -10,10 +10,7 @@ use crate::section_context::{
     SectionContext, SectionContextComponentFailure, SectionContextDiagnostic,
     normalize_section_header,
 };
-use parser_wasm::host::{
-    HostConfig, InvocationContext, ParserHost, RuntimePlugin, RuntimeProfile,
-    apply_parser_context_updates,
-};
+use parser_wasm::host::{HostConfig, InvocationContext, ParserHost, apply_parser_context_updates};
 use parser_wasm::state::StateSavepoint;
 use parser_wasm::{DocumentParseRequest, DocumentParserConfig, ParseTransaction};
 use skript_parser::{
@@ -183,32 +180,9 @@ impl SkriptSession {
                 .filter(|plugin| plugin.enabled)
                 .count(),
         };
-        let runtime_profile = RuntimeProfile {
-            snapshot_schema_version: Some(manifest.schema_version),
-            snapshot_id: Some(manifest.snapshot_id.clone()),
-            server_name: Some(manifest.server.name.clone()),
-            server_version: Some(manifest.server.version.clone()),
-            minecraft_version: Some(manifest.server.minecraft_version.clone()),
-            java_version: Some(manifest.server.java_version.clone()),
-            language: Some(manifest.language.clone()),
-            skript_version: Some(skript_plugin.version.clone()),
-            plugins: manifest
-                .plugins
-                .iter()
-                .filter(|plugin| plugin.enabled)
-                .map(|plugin| RuntimePlugin {
-                    load_order: plugin.load_order,
-                    name: plugin.name.clone(),
-                    version: plugin.version.clone(),
-                    main: plugin.main.clone(),
-                })
-                .collect(),
-            snapshot_capabilities: None,
-        };
         let catalog = Arc::new(loaded.into_catalog());
-        let mut host = skript_lsp::new_parser_host(HostConfig {
+        let mut host = bundled_core::new_parser_host(HostConfig {
             syntax_catalog: Some(Arc::clone(&catalog)),
-            runtime_profile,
             ..HostConfig::default()
         })?;
         for addon_path in &addon_paths {

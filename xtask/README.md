@@ -18,10 +18,12 @@ Builds the mandatory [`core-library`](../core-library/) guest and writes:
 
 ```text
 artifacts/core-library.wasm
+artifacts/core-library.sha256
 ```
 
-The root `skript-lsp` crate embeds this exact path with `include_bytes!`, so the
-artifact must exist before compiling that package.
+Both the LSP and REPL embed the component through `bundled-core`. It checks
+the component and local build inputs against the generated hashes. Rerun the
+command above after changing those inputs or interrupting a build.
 
 ### build-test-components
 
@@ -61,12 +63,16 @@ Both commands use the same `ComponentSpec` pipeline:
 5. use `wit-component::ComponentEncoder` to embed component metadata
 6. validate the encoded Component
 7. require exactly the parser-addon exports
-8. write a temporary artifact, remove the previous artifact, and rename the
-   temporary file into place
+8. replace the artifact atomically from a temporary file in the same directory
+
+CoreLibrary generation invalidates the previous hashes before compilation.
+After successful encoding it publishes the new hashes first. The component
+is usable only when both hashes match the current files.
 
 The expected exports are:
 
 - `addon`
+- `semantic-transfer`
 - `hooks`
 - `text-macro`
 - `tree-macro`

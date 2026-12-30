@@ -65,4 +65,6 @@ jobs:
         if: github.event_name == 'pull_request'
         with:
           name: core-library-component
-          path: artifacts/core-library.wasm
+          path: |
+            artifacts/core-library.wasm
+            artifacts/core-library.sha256
