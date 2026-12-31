@@ -94,7 +94,7 @@ impl Index {
                     symbol,
                     Access::Declaration,
                     "function registration",
-                    None,
+                    crate::navigation::declared_name(result, declaration),
                 );
             }
             if let Some(parameters) = parameters(result, header, witnesses) {
@@ -160,7 +160,11 @@ impl Index {
                 if let Some(symbol) = matching.next()
                     && matching.next().is_none()
                 {
-                    self.link(id, symbol.id, Access::Call, "function resolution", None);
+                    let name = source
+                        .get(outer.start..outer.end)
+                        .filter(|text| !call.name.is_empty() && text.starts_with(&call.name))
+                        .map(|_| TextRange::new(outer.start, outer.start + call.name.len()));
+                    self.link(id, symbol.id, Access::Call, "function resolution", name);
                 }
                 continue;
             }

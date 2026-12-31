@@ -402,45 +402,8 @@ impl Document {
                 definition: registration.definition.clone(),
                 range: lines.range(&source, origin.original_range)?,
                 local: declaration.scope == FunctionScope::Local,
-                name_range: (|| {
-                    let start = declaration
-                        .metadata
-                        .get("function.name.start")?
-                        .parse::<usize>()
-                        .ok()?;
-                    let end = declaration
-                        .metadata
-                        .get("function.name.end")?
-                        .parse::<usize>()
-                        .ok()?;
-                    let (start, end) = match declaration
-                        .metadata
-                        .get("function.name.range-version")
-                        .map(String::as_str)
-                    {
-                        None | Some("1") => (start, end),
-                        Some("2") => (
-                            declaration.span.start.checked_add(start)?,
-                            declaration.span.start.checked_add(end)?,
-                        ),
-                        _ => return None,
-                    };
-                    if start < declaration.span.start
-                        || end > declaration.span.end
-                        || start >= end
-                        || result.source.virtual_source().get(start..end)? != declaration.name
-                    {
-                        return None;
-                    }
-                    let span = result.source.map_range(TextRange::new(start, end)).ok()?;
-                    let [origin] = span.origins.as_slice() else {
-                        return None;
-                    };
-                    if origin.kind != skript_parser::OriginKind::Exact {
-                        return None;
-                    }
-                    lines.range(&source, origin.original_range).ok()
-                })(),
+                name_range: skript_analysis::navigation::declared_name(result, declaration)
+                    .and_then(|range| lines.range(&source, range).ok()),
             });
         }
         let mut ast = result.ast.clone();
@@ -867,18 +830,6 @@ impl Document {
                     )
                 }))
     }
-    fn explicit_local_declaration(&self, identity: &Identity) -> Option<TextRange> {
-        let mut declarations = self
-            .writes
-            .iter()
-            .filter(|write| {
-                write.role == WriteRole::ExplicitDeclaration && write.identity.key == identity.key
-            })
-            .map(|write| write.range);
-        let first = declarations.next()?;
-        declarations.all(|range| range == first).then_some(first)
-    }
-
     fn declaration_definition_at(&self, position: Position, project: &[&Document]) -> Option<Location> {
         if !self.is_current() {return None;}
         let offset=self.lines.offset(&self.source,position)?;
@@ -924,15 +875,17 @@ impl Document {
             }
             Reference::Variable { identity, reaching } => {
                 if identity.key.local {
-                    // Loss of reaching-value evidence is not permission to
-                    // search every assignment, including later writes. An
-                    // exact declaration remains a source binding even when
-                    // its current value is unknown; ambiguous declarations do not.
-                    let declaration = reaching
-                        .is_empty()
-                        .then(|| self.explicit_local_declaration(identity))
-                        .flatten();
-                    for range in reaching.iter().copied().chain(declaration) {
+                    let declarations = self
+                        .writes
+                        .iter()
+                        .filter(|w| {
+                            w.role == WriteRole::ExplicitDeclaration
+                                && w.identity.key == identity.key
+                        })
+                        .map(|w| w.range);
+                    for range in
+                        skript_analysis::navigation::local_definitions(reaching, declarations)
+                    {
                         if let Ok(range) = self.lines.range(&self.source, range) {
                             locations.push(Location::new(self.uri.clone(), range));
                         }
@@ -1030,24 +983,27 @@ impl Document {
                 if identity.key.local && document.uri != self.uri {
                     continue;
                 }
-                for occurrence in &document.occurrences {
+                let sites = document.occurrences.iter().filter_map(|occurrence| {
                     let Reference::Variable {
                         identity: candidate,
                         ..
                     } = &occurrence.reference
                     else {
-                        continue;
+                        return None;
                     };
-                    if candidate.key != identity.key {
-                        continue;
-                    }
-                    let declaration = document.writes.iter().any(|write| {
-                        write.range == occurrence.range && write.identity.key == identity.key
-                    });
-                    if declaration && !include_declaration {
-                        continue;
-                    }
-                    if let Ok(range) = document.lines.range(&document.source, occurrence.range) {
+                    let declaration = !include_declaration
+                        && candidate.key == identity.key
+                        && document.writes.iter().any(|write| {
+                            write.range == occurrence.range && write.identity.key == identity.key
+                        });
+                    Some((&candidate.key, occurrence.range, declaration))
+                });
+                for range in skript_analysis::navigation::reference_ranges(
+                    &identity.key,
+                    include_declaration,
+                    sites,
+                ) {
+                    if let Ok(range) = document.lines.range(&document.source, range) {
                         output.push(Location::new(document.uri.clone(), range));
                     }
                 }
@@ -1074,10 +1030,10 @@ impl Document {
     }
     fn at(&self, position: Position) -> Option<&Occurrence> {
         let offset = self.lines.offset(&self.source, position)?;
-        self.occurrences
-            .iter()
-            .filter(|occurrence| occurrence.range.start <= offset && offset < occurrence.range.end)
-            .min_by_key(|occurrence| occurrence.range.end - occurrence.range.start)
+        skript_analysis::navigation::target_at(
+            offset,
+            self.occurrences.iter().map(|o| (o.range, o)),
+        )
     }
 }
 
