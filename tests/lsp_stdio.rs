@@ -389,6 +389,21 @@ fn completion_uses_real_catalog_and_current_document_with_safe_original_edits() 
         assert!((1..=10).contains(&continuations),
             "version {version}: {continuations} grammar continuations");
     }
+    client.change(
+        7,
+        "on load:\r    set {_credit} to 2\r    send {_crit} to console",
+    );
+    client.diagnostics(7);
+    let result = client.completion(47, 2, 13);
+    let item = result["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["label"] == "{_credit}")
+        .unwrap();
+    assert_eq!(item["filterText"], "{_credit}");
+    assert_eq!(item["textEdit"]["newText"], "{_cred");
+    assert_eq!(item["textEdit"]["range"], json!(range(2, 9, 2, 13)));
     client.finish();
 }
 

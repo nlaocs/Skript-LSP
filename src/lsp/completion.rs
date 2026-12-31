@@ -860,18 +860,21 @@ impl Document {
                     let local = locals
                         .iter()
                         .find(|c| c.label == variable.source && c.replace.start == start);
-                    items.push_matching(
-                        self.item(
-                            &variable.source,
-                            local.map_or(&variable.source, |c| &c.insert),
-                            "variable reference history; binding and type are unknown",
-                            &format!("variable:{}", variable.source),
-                            CompletionItemKind::VARIABLE,
-                            local.map_or(TextRange::new(start, end), |c| c.replace),
-                            false,
-                        )?,
-                        search,
-                    );
+                    let mut item = self.item(
+                        &variable.source,
+                        local.map_or(&variable.source, |c| &c.insert),
+                        "variable reference history; binding and type are unknown",
+                        &format!("variable:{}", variable.source),
+                        CompletionItemKind::VARIABLE,
+                        local.map_or(TextRange::new(start, end), |c| c.replace),
+                        false,
+                    )?;
+                    // Filtering uses the full spelling even when part of the
+                    // name and closing brace are already present.
+                    if local.is_some() {
+                        item.filter_text = Some(variable.source.clone());
+                    }
+                    items.push_matching(item, search);
                 }
             }
         }
