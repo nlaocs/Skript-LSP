@@ -1,6 +1,7 @@
 //! Source edits consume the same authenticated bindings as references. A known
 //! declaration is insufficient when another participant has incomplete coverage.
 use super::*;
+use skript_analysis::source::{LocalCoverage, ascii_identifier};
 
 pub(in crate::lsp) struct RenamePlan {
     pub range: Range,
@@ -239,12 +240,11 @@ impl Document {
             );
         }
         let old_name = &identity.key.name;
-        let sites = self
+        let mut coverage = self
             .local_scopes
             .get(&identity.key.scope)
-            .and_then(|code| crate::lsp::completion::local_variable_spans(&self.source, code))
+            .and_then(|code| LocalCoverage::new(&self.source, code))
             .ok_or("Cannot verify local variable boundaries in this execution scope")?;
-        let mut covered = HashSet::new();
         let mut edits = Vec::new();
         for occurrence in &self.occurrences {
             let Reference::Variable {
@@ -265,14 +265,13 @@ impl Document {
             }
             // A parser may have consumed several operands as one static name.
             // Only exact, independently delimited occurrences cover source sites.
-            if sites.contains(&occurrence.range) {
-                if !covered.insert(occurrence.range)
-                    || !matches_local_source(&self.source, occurrence.range, candidate)
-                {
-                    return Err("A local identity or edit does not match its whole name".into());
-                }
-            } else if candidate.edit_range.is_some() {
-                return Err("A local edit does not match its source boundaries".into());
+            if !coverage.observe(
+                occurrence.range,
+                &candidate.key.name,
+                candidate.list,
+                candidate.edit_range,
+            ) {
+                return Err("A local identity or edit does not match its whole name".into());
             }
             if candidate.key.name == *old_name {
                 let range = candidate.edit_range.ok_or("A bound occurrence has no certified editable name; parameter and named-call bindings require additional source evidence")?;
@@ -300,7 +299,7 @@ impl Document {
         }
         edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
         edits.dedup();
-        if covered.len() != sites.len() || edits.is_empty() {
+        if !coverage.complete() || edits.is_empty() {
             return Err("No complete variable edit set is available".into());
         }
         // Source aliases may never make one range edit a different symbol.
@@ -331,33 +330,4 @@ impl Document {
             edits,
         }))
     }
-}
-
-/// Check an independently delimited local, even if the provider reports another
-/// binding. Only the provider can supply an edit, never this source check.
-fn matches_local_source(source: &str, outer: TextRange, identity: &Identity) -> bool {
-    let body = &source[outer.start + 1..outer.end - 1];
-    let padding = |c: char| c <= ' '; // Java String.trim
-    let Some(local) = body.trim_start_matches(padding).strip_prefix('_') else {
-        return false;
-    };
-    let unpadded = local.trim_start_matches(padding);
-    let name = unpadded.trim_end_matches(padding);
-    if let Some(edit) = identity.edit_range {
-        let start = outer.end - 1 - unpadded.len();
-        return !identity.list
-            && ascii_identifier(name)
-            && identity.key.name == name
-            && edit == TextRange::new(start, start + name.len());
-    }
-    // Static variable strings unescape doubled percent signs at runtime.
-    identity.key.name == name.replace("%%", "%")
-}
-
-fn ascii_identifier(name: &str) -> bool {
-    let mut characters = name.chars();
-    characters
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && characters.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }

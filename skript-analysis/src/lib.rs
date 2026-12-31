@@ -1,6 +1,7 @@
 //! Document analysis with a caller-supplied CoreLibrary and verified syntax catalog.
 mod diagnostics;
 mod environment;
+pub mod evidence;
 mod revision;
 pub mod source;
 

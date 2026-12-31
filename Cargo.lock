@@ -1561,6 +1561,8 @@ name = "skript-analysis"
 version = "0.1.0"
 dependencies = [
  "parser-wasm",
+ "serde",
+ "serde_json",
  "sha2",
  "skript-parser",
  "ssg",

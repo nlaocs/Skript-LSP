@@ -9,6 +9,7 @@ use lsp_types::{
     Position, TextEdit,
 };
 use parser_wasm::{DocumentParseResult, host::AstNode};
+use skript_analysis::source::{self as cursor, Lexical, lexical_context};
 use skript_parser::{
     FunctionDefinition, FunctionScope, RawNodeId, RawNodeKind, RawTriviaKind, TextRange,
 };
@@ -21,14 +22,13 @@ use syntaxes::{Catalog, Syntax, SyntaxKind};
 
 mod continuation;
 mod dynamic_patterns;
-mod cursor;
+mod editing_queries;
 mod finite;
 mod nested_frontiers;
 #[cfg(test)]
 mod nested_condition_tests;
 mod parameters;
 mod providers;
-mod editing_queries;
 mod prepared;
 mod ranking;
 pub(super) use prepared::{OwnerAttempt, PreparedDocument, PreparedQuery, PreparedSection};
@@ -721,10 +721,7 @@ impl Document {
                 .lines
                 .offset(&self.source, Position::new(position.line, 0))
                 .unwrap();
-            let text = self.source[start..]
-                .split(['\r', '\n'])
-                .next()
-                .unwrap();
+            let text = self.source[start..].split(['\r', '\n']).next().unwrap();
             if !text.chars().all(char::is_whitespace) {
                 return Ok(empty());
             }
@@ -1568,47 +1565,6 @@ fn word(c: char) -> bool {
 }
 fn overlaps(a: TextRange, b: TextRange) -> bool {
     a.start < b.end && b.start < a.end || a.is_empty() && b.start <= a.start && a.start < b.end
-}
-
-#[derive(Clone, Copy)]
-enum Lexical {
-    Code(bool),
-    String,
-    Variable(usize),
-    Comment,
-}
-fn lexical_context(text: &str) -> Lexical {
-    let mut cursor = cursor::LexicalCursor::new(text);
-    while cursor.next().is_some() {}
-    cursor.state()
-}
-
-/// Possible local variable spans, independent of the selected expression tree.
-/// A lexical match can veto an edit, but cannot authorize one.
-pub(super) fn local_variable_spans(source: &str, code: &[TextRange]) -> Option<HashSet<TextRange>> {
-    let mut spans = HashSet::new();
-    for range in code {
-        let line = source.get(range.start..range.end)?;
-        let mut cursor = cursor::LexicalCursor::new(line);
-        while let Some(event) = cursor.next() {
-            if let Lexical::Variable(start) = event.state
-                && event.character == '}'
-                && matches!(cursor.state(), Lexical::Code(_))
-                && line[start + 1..event.offset]
-                    .trim_start_matches(|c: char| c <= ' ')
-                    .starts_with('_')
-            {
-                spans.insert(TextRange::new(
-                    range.start + start,
-                    range.start + event.offset + 1,
-                ));
-            }
-        }
-        if !matches!(cursor.state(), Lexical::Code(false)) {
-            return None;
-        }
-    }
-    Some(spans)
 }
 
 #[cfg(test)]

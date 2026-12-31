@@ -1200,23 +1200,13 @@ struct EvaluationPlan {
     steps: Vec<EvaluationStep>,
     complete: bool,
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct VariableRead {
-    version: u32,
-    requested_types: Vec<String>,
-    may_refresh_player: bool,
-    #[serde(default)]
-    no_refresh_types: Vec<String>,
-    #[serde(default)]
-    missing_value: Option<MissingVariableValue>,
-}
-#[derive(Deserialize, PartialEq, Eq)]
+use skript_analysis::evidence::{MissingVariableValue, VariableRead};
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
-enum MissingVariableValue { Empty }
-#[derive(Clone,Copy,Deserialize,PartialEq,Eq)]
-#[serde(rename_all="kebab-case")]
-enum ConditionMode { All, Any }
+enum ConditionMode {
+    All,
+    Any,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Flow {
@@ -1429,12 +1419,7 @@ impl Engine<'_,'_> {
             && let Some(identity) = self.identity(node, scope)
         {
             let read = unique_metadata(node, VARIABLE_READ)
-                .and_then(|json| serde_json::from_str::<VariableRead>(json).ok())
-                .filter(|read| {
-                    matches!(read.version, 1 | 2 | 3)
-                        && !read.requested_types.is_empty()
-                        && node.children.is_empty()
-                });
+                .and_then(|json| VariableRead::parse(json, node.children.is_empty()));
             if let Some(read) = &read
                 && identity.key.local
                 && !identity.list
@@ -2347,60 +2332,10 @@ impl Engine<'_,'_> {
     }
 }
 
-/// Only accepted final AST projections participate: TreeEdit can retain unused
-/// old virtual bytes while appending the replacement fragment.
-#[derive(Clone, Copy)]
-struct ExactProjection { virtual_range: TextRange, original: TextRange, context: u64 }
-
-fn exact_projection(mapped: &skript_parser::MappedSource, node: &AstNode) -> Option<ExactProjection> {
-    let virtual_range=TextRange::new(node.span.virtual_range.start.try_into().ok()?,node.span.virtual_range.end.try_into().ok()?);
-    if mapped.virtual_source().get(virtual_range.start..virtual_range.end)?!=node.text { return None; }
-    let span=mapped.map_range(virtual_range).ok()?;
-    let [origin]=span.origins.as_slice() else { return None; };
-    (origin.kind==skript_parser::OriginKind::Exact).then_some(ExactProjection {virtual_range,original:origin.original_range,context:node.syntax_context})
-}
-
-/// Union each affine/hygiene family first so nested nodes count only once.
-/// Then sweep half-open endpoints; more than one family means ambiguous origin.
-fn projection_conflicts(active: &[ExactProjection]) -> Vec<TextRange> {
-    let mut groups: BTreeMap<(i128,u64),Vec<TextRange>> = BTreeMap::new();
-    for projection in active.iter().filter(|p|!p.original.is_empty()) {
-        groups.entry((projection.virtual_range.start as i128-projection.original.start as i128,projection.context))
-            .or_default().push(projection.original);
-    }
-    let mut events: BTreeMap<usize,i64> = BTreeMap::new();
-    for ranges in groups.values_mut() {
-        ranges.sort_by_key(|r|(r.start,r.end));
-        let mut merged: Vec<TextRange> = Vec::new();
-        for range in ranges.iter().copied() {
-            if let Some(last)=merged.last_mut() && range.start<=last.end {
-                last.end=last.end.max(range.end);
-            } else { merged.push(range); }
-        }
-        for range in merged {
-            *events.entry(range.start).or_default()+=1;
-            *events.entry(range.end).or_default()-=1;
-        }
-    }
-    let mut conflicts: Vec<TextRange> = Vec::new();
-    let mut count=0i64;
-    let mut previous=0;
-    for (at,delta) in events {
-        if count>1 && previous<at {
-            if let Some(last)=conflicts.last_mut() && last.end==previous { last.end=at; }
-            else { conflicts.push(TextRange::new(previous,at)); }
-        }
-        count+=delta;
-        previous=at;
-    }
-    conflicts
-}
-
-fn unique_projection(conflicts: &[TextRange], original: TextRange) -> bool {
-    if original.is_empty() { return false; }
-    let next=conflicts.partition_point(|range|range.end<=original.start);
-    conflicts.get(next).is_none_or(|range|range.start>=original.end)
-}
+#[cfg(test)]
+use skript_analysis::evidence::ExactProjection;
+pub(super) use skript_analysis::evidence::capture_node;
+use skript_analysis::evidence::{exact_projection, projection_conflicts, unique_projection};
 
 impl FunctionWitness {
     fn from_node(node: &AstNode, name: &str, document: &Document) -> Option<Self> {
@@ -2684,45 +2619,6 @@ fn read_preserves_type_facts(read: &VariableRead, ty: &InferredType, catalog: &C
                     .iter()
                     .any(|requested| catalog.is_class_assignable(class, requested))
         })
-}
-pub(super) fn capture_node(
-    node: &AstNode,
-    index: u64,
-    nodes: &HashMap<u64, &AstNode>,
-) -> Option<u64> {
-    if !source_geometry::pattern_capture_geometry_is_current(node) {
-        return None;
-    }
-    let native = format!("{}{index}", source_geometry::PATTERN_CAPTURE_PREFIX);
-    let mut slots = node
-        .captures
-        .iter()
-        .filter(|capture| capture.name == native);
-    let CaptureValue::Span(slot) = &slots.next()?.value else {
-        return None;
-    };
-    if slots.next().is_some() {
-        return None;
-    }
-    let prefix = format!("{index}:");
-    let mut matches = node
-        .captures
-        .iter()
-        .filter(|capture| capture.name.starts_with(&prefix));
-    let capture = matches.next()?;
-    if matches.next().is_some() {
-        return None;
-    }
-    let CaptureValue::Node(id) = capture.value else {
-        return None;
-    };
-    if !node.children.contains(&id) {
-        return None;
-    }
-    let child = nodes.get(&id)?;
-    (slot.virtual_range.start <= child.span.virtual_range.start
-        && child.span.virtual_range.end <= slot.virtual_range.end)
-        .then_some(id)
 }
 fn body_nodes(node: &AstNode) -> Result<Vec<u64>, String> {
     let mut captures = node
