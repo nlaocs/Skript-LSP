@@ -166,7 +166,11 @@ impl Document {
                 range: native_range,
             }) => (
                 format!("{}\n\n{}", addition, content.value),
-                native_range.or(Some(range)),
+                // A parameter's binding occupies only its name inside the header.
+                // Retain a more specific syntax target if one is present.
+                native_range
+                    .filter(|syntax| syntax.start > range.start || syntax.end < range.end)
+                    .or(Some(range)),
             ),
             _ => (addition, Some(range)),
         };

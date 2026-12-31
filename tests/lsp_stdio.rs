@@ -1150,7 +1150,7 @@ fn hover_follows_document_revisions_and_keeps_healthy_nodes_in_incomplete_docume
 #[test]
 fn hover_uses_current_document_function_signature_without_borrowing_builtin_docs() {
     let mut client = Client::initialized(&[]);
-    for (version, parameter) in [(1, "message"), (2, "payload")] {
+    for (version, parameter) in [(1, "message"), (2, "body")] {
         let source = format!(
             "function greet({parameter}: string) :: string:\n    send \"hello\" to console\non load:\n    send greet(\"hello\") to console\n"
         );
@@ -1169,6 +1169,11 @@ fn hover_uses_current_document_function_signature_without_borrowing_builtin_docs
                 &format!("Signature: greet({parameter}: string) -> string"),
                 "Return type: string",
             ],
+        );
+        assert_plain_text_hover(
+            client.hover(20 + version, 0, 16),
+            range(0, 15, 0, 15 + parameter.len() as u32),
+            &["Declared parameter type: string", "Structure: Function"],
         );
         assert!(!text.contains("Addon: Skript"));
         if version == 2 {
