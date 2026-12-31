@@ -1,5 +1,6 @@
 //! Document analysis with a caller-supplied CoreLibrary and verified syntax catalog.
-mod diagnostics;
+pub mod completion;
+pub mod diagnostics;
 mod environment;
 pub mod evidence;
 mod occurrences;
@@ -10,8 +11,10 @@ pub use occurrences::{
 };
 pub mod source;
 
-pub use diagnostics::{Diagnostic, DiagnosticStage, Rejection};
-pub use environment::{Acquisition, AcquisitionStatus, Environment};
+pub use diagnostics::{Diagnostic, DiagnosticStage, Rejection, Severity};
+pub use environment::{
+    Acquisition, AcquisitionStatus, Dataset, Environment, capture_data, read_pin,
+};
 pub use revision::{Revision, Revisions};
 
 use parser_wasm::{
@@ -25,6 +28,10 @@ use std::{collections::BTreeMap, sync::Arc};
 pub enum Error {
     #[error("invalid project URI")]
     InvalidProject(#[from] url::ParseError),
+    #[error("invalid addon data: {0}")]
+    Data(String),
+    #[error("analysis failed: {0}")]
+    Mapping(String),
     #[error("invalid document identifier")]
     InvalidDocument,
     #[error("could not isolate guest storage")]
@@ -55,6 +62,7 @@ struct Document {
 pub struct Session {
     project: String,
     environment: Arc<Environment>,
+    catalog: Arc<syntaxes::Catalog>,
     host: ParserHost,
     // Dropped after the host closes its database handles.
     storage: tempfile::TempDir,
@@ -69,12 +77,88 @@ pub struct Analysis {
     input: Revision,
     environment: Arc<Environment>,
     version: i32,
-    source: Arc<str>,
     result: DocumentParseResult,
-    diagnostics: Vec<Diagnostic>,
-    index: occurrences::Index,
+    analysis: DocumentAnalysis,
     imports: Vec<Definition>,
     import_certificates: Option<Vec<parser_wasm::host::StaticNameRenameCertificate>>,
+}
+
+/// Read-only decisions from one completed parse. Build this before substituting
+/// an editor recovery tree. All offsets refer to the original UTF-8 input.
+pub struct DocumentAnalysis {
+    source: Arc<str>,
+    diagnostics: Vec<Diagnostic>,
+    index: occurrences::Index,
+    catalog: Arc<syntaxes::Catalog>,
+    editing_lines: BTreeMap<u32, completion::context::Line>,
+    entry_scopes: Vec<completion::context::EntryScope>,
+    batches: Vec<parser_wasm::host::EditorCompletionBatch>,
+    calls: Vec<parser_wasm::host::HookCall>,
+    certificate: Option<parser_wasm::host::StaticNameRenameCertificate>,
+    complete: bool,
+}
+
+impl DocumentAnalysis {
+    pub fn from_result(
+        result: &DocumentParseResult,
+        catalog: Arc<syntaxes::Catalog>,
+        imports: &[Definition],
+    ) -> Result<Self, Error> {
+        let source = Arc::<str>::from(result.source.original());
+        let index = occurrences::Index::build(result, &source, imports)?;
+        let mut editing_lines =
+            completion::context::raw_context(&result.raw_tree, &source, &index.lines, true)
+                .map_err(Error::Mapping)?;
+        let entry_scopes = completion::context::apply(result, &mut editing_lines);
+        Ok(Self {
+            editing_lines,
+            entry_scopes,
+            diagnostics: diagnostics::collect(result).map_err(Error::Mapping)?,
+            index,
+            source,
+            catalog,
+            batches: result.editor_completions.clone(),
+            calls: result.syntax_calls.clone(),
+            certificate: result.static_name_rename.clone(),
+            complete: matches!(
+                result.execution_status,
+                parser_wasm::DocumentExecutionStatus::Complete
+            ),
+        })
+    }
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+    pub fn syntax_calls(&self) -> &[parser_wasm::host::HookCall] {
+        &self.calls
+    }
+    pub fn editing_lines(&self) -> &BTreeMap<u32, completion::context::Line> {
+        &self.editing_lines
+    }
+    pub fn entry_scopes(&self) -> &[completion::context::EntryScope] {
+        &self.entry_scopes
+    }
+    /// Execution may finish successfully and still produce syntax errors.
+    pub fn accepted(&self) -> bool {
+        self.complete
+            && self
+                .diagnostics
+                .iter()
+                .all(|d| d.severity != Severity::Error)
+    }
+    pub fn complete(&self) -> bool {
+        self.complete
+    }
+}
+
+impl std::ops::Deref for Analysis {
+    type Target = DocumentAnalysis;
+    fn deref(&self) -> &Self::Target {
+        &self.analysis
+    }
 }
 
 /// A global declaration supplied to the parser, in original byte offsets.
@@ -90,6 +174,7 @@ pub struct Pending(Analysis);
 pub struct Proposal<T> {
     analysis: Arc<Analysis>,
     edit: T,
+    requires_certificate: bool,
 }
 
 impl Analysis {
@@ -101,12 +186,6 @@ impl Analysis {
     }
     pub fn version(&self) -> i32 {
         self.version
-    }
-    pub fn source(&self) -> &str {
-        &self.source
-    }
-    pub fn diagnostics(&self) -> &[Diagnostic] {
-        &self.diagnostics
     }
     pub fn parsed(&self) -> &DocumentParseResult {
         &self.result
@@ -141,11 +220,28 @@ impl Session {
         guests: &[&[u8]],
         acquisitions: Vec<Acquisition>,
     ) -> Result<Self, Error> {
+        Self::new_with_data(project, core, snapshot, guests, acquisitions, Vec::new())
+    }
+
+    pub fn new_with_data(
+        project: impl Into<String>,
+        core: &[u8],
+        snapshot: ssg::Snapshot,
+        guests: &[&[u8]],
+        acquisitions: Vec<Acquisition>,
+        data: Vec<Dataset>,
+    ) -> Result<Self, Error> {
         let project = project.into();
         url::Url::parse(&project)?;
-        let (environment, host, storage) = Environment::load(core, snapshot, guests, acquisitions)?;
+        let environment::Loaded {
+            environment,
+            catalog,
+            host,
+            storage,
+        } = Environment::load(core, snapshot, guests, acquisitions, data)?;
         Ok(Self {
             project,
+            catalog,
             environment,
             host,
             storage,
@@ -163,8 +259,22 @@ impl Session {
         guests: &[&[u8]],
         acquisitions: Vec<Acquisition>,
     ) -> Result<(), Error> {
-        (self.environment, self.host, self.storage) =
-            Environment::load(core, snapshot, guests, acquisitions)?;
+        self.reconfigure_with_data(core, snapshot, guests, acquisitions, Vec::new())
+    }
+
+    pub fn reconfigure_with_data(
+        &mut self,
+        core: &[u8],
+        snapshot: ssg::Snapshot,
+        guests: &[&[u8]],
+        acquisitions: Vec<Acquisition>,
+        data: Vec<Dataset>,
+    ) -> Result<(), Error> {
+        let loaded = Environment::load(core, snapshot, guests, acquisitions, data)?;
+        self.host = loaded.host;
+        self.storage = loaded.storage;
+        self.environment = loaded.environment;
+        self.catalog = loaded.catalog;
         self.revisions.replace_environment();
         self.invalidate();
         Ok(())
@@ -291,11 +401,12 @@ impl Session {
             let parsed = self.parse(other, dependencies)?;
             // A valid header may still be navigable when its body is broken.
             // Retain the binding, but require every participant for edits.
+            let problems = diagnostics::collect(&parsed).map_err(Error::Mapping)?;
             import_certificates = import_certificates.and_then(|mut certificates| {
                 if !matches!(
                     parsed.execution_status,
                     parser_wasm::DocumentExecutionStatus::Complete
-                ) || !diagnostics::collect(&parsed).is_empty()
+                ) || !problems.is_empty()
                 {
                     return None;
                 }
@@ -313,9 +424,7 @@ impl Session {
             input,
             environment: self.environment.clone(),
             version: document.version,
-            source: document.source.clone(),
-            diagnostics: diagnostics::collect(&result),
-            index: occurrences::Index::build(&result, &document.source, &imports)?,
+            analysis: DocumentAnalysis::from_result(&result, self.catalog.clone(), &imports)?,
             result,
             imports,
             import_certificates,
@@ -371,12 +480,34 @@ impl Session {
         Some(Proposal {
             analysis: analysis.clone(),
             edit: build(analysis)?,
+            requires_certificate: true,
         })
     }
 
+    /// Bind a speculative edit to this exact publication, including its
+    /// environment. An incomplete statement can have completions even when
+    /// the document cannot authorize a rename.
+    pub fn propose_completion(
+        &self,
+        analysis: &Arc<Analysis>,
+        byte: usize,
+        snippets: bool,
+        choice: completion::Choice,
+    ) -> Option<Proposal<completion::Edit>> {
+        if !self.is_current(analysis) {
+            return None;
+        }
+        let edit = analysis.suggestions_at(byte, snippets)?.edit(choice)?;
+        Some(Proposal {
+            analysis: analysis.clone(),
+            edit,
+            requires_certificate: false,
+        })
+    }
     pub fn resolve<T>(&self, proposal: Proposal<T>) -> Option<T> {
-        (self.is_current(&proposal.analysis) && proposal.analysis.editable())
-            .then_some(proposal.edit)
+        (self.is_current(&proposal.analysis)
+            && (!proposal.requires_certificate || proposal.analysis.editable()))
+        .then_some(proposal.edit)
     }
 }
 

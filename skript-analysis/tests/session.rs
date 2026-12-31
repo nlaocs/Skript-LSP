@@ -598,3 +598,70 @@ fn plural_parameter_keeps_the_next_slot_and_the_runtime_name() {
     let selected = call.selection.as_ref().unwrap();
     assert!(selected.registration.is_some() && selected.definition.is_some());
 }
+
+#[test]
+fn completion_edits_belong_to_one_publication() {
+    use skript_analysis::completion::Choice;
+    let mut session = session();
+    let broken = "on load:\r    bro";
+    session.open(MAIN, 1, broken).unwrap();
+    let first = analyze(&mut session);
+    assert!(!first.accepted());
+    let choices = first.suggestions_at(broken.len(), false).unwrap();
+    let i = choices
+        .syntax
+        .iter()
+        .position(|s| s.insert == "broadcast ")
+        .unwrap();
+    let edit = || {
+        session
+            .propose_completion(&first, broken.len(), false, Choice::Syntax(i))
+            .unwrap()
+    };
+    assert_eq!(
+        session.resolve(edit()).unwrap().replace.start,
+        broken.find("bro").unwrap()
+    );
+    let stale = edit();
+    let local = "on load:\r    set {_total} to 3\r    send {_TOl} to console";
+    session.update(MAIN, 2, local).unwrap();
+    assert!(session.resolve(stale).is_none());
+    let current = analyze(&mut session);
+    let at = local.find("l} to console").unwrap();
+    let old = session
+        .propose_completion(&current, at, false, Choice::Local(0))
+        .unwrap();
+    let choice = session
+        .resolve(
+            session
+                .propose_completion(&current, at, false, Choice::Local(0))
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(choice.insert, "{_tota");
+    session.close(MAIN).unwrap();
+    session.open(MAIN, 2, local).unwrap();
+    let reopened = analyze(&mut session);
+    assert!(session.resolve(old).is_none());
+    let stale = session
+        .propose_completion(&reopened, at, false, Choice::Local(0))
+        .unwrap();
+    session.open(LIB, 3, DECL).unwrap();
+    assert!(session.resolve(stale).is_none());
+}
+
+#[test]
+fn header_completion_keeps_the_colon_before_a_comment() {
+    let mut session = session();
+    session.open(MAIN, 1, "on l # keep").unwrap();
+    let analysis = analyze(&mut session);
+    let suggestions = analysis.suggestions_at(4, false).unwrap();
+    assert!(
+        suggestions.syntax.iter().any(|c| c.insert == "on load:"),
+        "{suggestions:?}"
+    );
+    let comment = analysis.suggestions_at(9, false).unwrap();
+    assert!(
+        comment.locals.is_empty() && comment.members.items.is_empty() && comment.syntax.is_empty()
+    );
+}

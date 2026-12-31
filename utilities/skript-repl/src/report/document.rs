@@ -36,13 +36,45 @@ pub struct DocumentAnalysisReport {
 
 impl DocumentAnalysisReport {
     pub(crate) fn from_result(
-        input: &str,
+        analysis: &skript_analysis::DocumentAnalysis,
         snapshot: &SnapshotDescription,
         result: DocumentParseResult,
         catalog: &Catalog,
         parse_duration: Duration,
     ) -> Self {
+        let input = analysis.source();
         debug_assert_eq!(input, result.source.original());
+        let analysis_diagnostics = analysis
+            .diagnostics()
+            .iter()
+            .map(|d| AnalysisDiagnostic {
+                code: d.code.clone(),
+                message: d.message.clone(),
+                severity: format!("{:?}", d.severity).to_lowercase(),
+                stage: format!("{:?}", d.stage),
+                related: d
+                    .related
+                    .iter()
+                    .map(|(message, r)| {
+                        (
+                            message.clone(),
+                            DocumentTextRange {
+                                start: r.start as u64,
+                                end: r.end as u64,
+                            },
+                        )
+                    })
+                    .collect(),
+                ranges: d
+                    .ranges
+                    .iter()
+                    .map(|r| DocumentTextRange {
+                        start: r.start as u64,
+                        end: r.end as u64,
+                    })
+                    .collect(),
+            })
+            .collect();
         let virtual_source = result.source.virtual_source().to_owned();
         let macro_pipeline = macro_pipeline(&result);
         let nodes = result
@@ -94,14 +126,7 @@ impl DocumentAnalysisReport {
                 affected_span: failure.affected_span.as_ref().map(wit_span),
             })
             .collect::<Vec<_>>();
-        let status = if result.execution_status
-            == parser_wasm::host::DocumentExecutionStatus::Complete
-            && recoveries.is_empty()
-            && component_failures.is_empty()
-            && diagnostics
-                .iter()
-                .all(|diagnostic| diagnostic.severity != "error")
-        {
+        let status = if analysis.accepted() && recoveries.is_empty() {
             "matched"
         } else {
             "incomplete"
@@ -125,6 +150,7 @@ impl DocumentAnalysisReport {
                 nodes,
                 recoveries,
                 diagnostics,
+                analysis_diagnostics,
                 component_failures,
                 fault_regions,
                 functions: result.functions.len(),
@@ -176,7 +202,7 @@ impl DocumentAnalysisReport {
             "{} {} ({} diagnostics, {} recoveries)",
             style.paint(Role::Heading, "document:"),
             style.status(&self.data.status, &self.data.status),
-            self.data.diagnostics.len(),
+            self.data.analysis_diagnostics.len(),
             self.data.recoveries.len()
         )?;
         writeln!(writer, "\n{}", style.paint(Role::Heading, "source:"))?;
@@ -227,21 +253,41 @@ impl DocumentAnalysisReport {
                 }
             }
         }
-        for diagnostic in &self.data.diagnostics {
-            let diagnostic_range = display_range(&diagnostic.span);
-            let has_detailed_section_failure = diagnostic.code == "parser.section.unclaimed"
-                && self.data.recoveries.iter().any(|recovery| {
-                    let recovery_range = display_range(&recovery.span);
-                    recovery.kind == "Section"
-                        && recovery.failure.is_some()
-                        && recovery_range.start == diagnostic_range.start
-                        && (recovery_range.end == diagnostic_range.end
-                            || recovery_range.end.saturating_add(1) == diagnostic_range.end)
-                });
-            if has_detailed_section_failure {
+        for cause in &self.data.analysis_diagnostics {
+            let Some(&range) = cause.ranges.first() else {
                 continue;
+            };
+            // Preserve expansion metadata when the parser supplied the same cause.
+            let original = self.data.diagnostics.iter().find(|d| {
+                d.code == cause.code
+                    && d.message == cause.message
+                    && display_range(&d.span) == range
+            });
+            if let Some(diagnostic) = original {
+                write_document_diagnostic(writer, &self.data.input, diagnostic, color)?;
+            } else {
+                let diagnostic = DocumentDiagnosticReport {
+                    code: cause.code.clone(),
+                    message: cause.message.clone(),
+                    severity: cause.severity.clone(),
+                    span: MappedSpanReport {
+                        virtual_range: range,
+                        origins: Vec::new(),
+                    },
+                    related: cause
+                        .related
+                        .iter()
+                        .map(|(message, r)| DocumentRelatedDiagnosticReport {
+                            message: message.clone(),
+                            span: MappedSpanReport {
+                                virtual_range: *r,
+                                origins: Vec::new(),
+                            },
+                        })
+                        .collect(),
+                };
+                write_document_diagnostic(writer, &self.data.input, &diagnostic, color)?;
             }
-            write_document_diagnostic(writer, &self.data.input, diagnostic, color)?;
         }
         if !self.data.fault_regions.is_empty() {
             writeln!(
@@ -259,18 +305,6 @@ impl DocumentAnalysisReport {
                     fault.target,
                     fault.span.virtual_range.start,
                     fault.span.virtual_range.end
-                )?;
-                write_document_diagnostic(
-                    writer,
-                    &self.data.input,
-                    &DocumentDiagnosticReport {
-                        code: fault.code.clone(),
-                        message: fault.message.clone(),
-                        severity: "error".to_owned(),
-                        span: fault.span.clone(),
-                        related: Vec::new(),
-                    },
-                    color,
                 )?;
             }
         }
@@ -464,6 +498,7 @@ struct DocumentReportData {
     nodes: Vec<DocumentNodeReport>,
     recoveries: Vec<RecoveryReport>,
     diagnostics: Vec<DocumentDiagnosticReport>,
+    analysis_diagnostics: Vec<AnalysisDiagnostic>,
     component_failures: Vec<DocumentComponentFailureReport>,
     fault_regions: Vec<DocumentFaultRegionReport>,
     functions: usize,
@@ -599,6 +634,18 @@ struct RecoveryReport {
     source: String,
     span: MappedSpanReport,
     failure: Option<FailureReport>,
+}
+
+// Keep the original parser diagnostics and recovery records for JSON clients.
+// This separate list reports each cause with its original byte offsets.
+#[derive(Debug, Clone, Serialize)]
+struct AnalysisDiagnostic {
+    stage: String,
+    code: String,
+    message: String,
+    severity: String,
+    ranges: Vec<DocumentTextRange>,
+    related: Vec<(String, DocumentTextRange)>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -1778,7 +1825,7 @@ fn write_document_diagnostic(
             .with_code(format!("skript-repl::{}", diagnostic.code))
             .with_severity(match diagnostic.severity.as_str() {
                 "warning" => miette::Severity::Warning,
-                "info" => miette::Severity::Advice,
+                "info" | "information" | "hint" => miette::Severity::Advice,
                 _ => miette::Severity::Error,
             })
             .with_labels(labels),

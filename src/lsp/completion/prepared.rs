@@ -134,6 +134,7 @@ impl PreparedDocument {
                 provider_completions: super::providers::Snapshot::default(),
                 dynamic_patterns: super::dynamic_patterns::View::default(),
                 editor_queries: Vec::new(),
+                analysis: None,
                 source,
                 lines,
                 context,

@@ -130,7 +130,11 @@ where
 
     let color = color && !options.no_color;
 
-    let mut session = match SkriptSession::load_with_addons(&options.snapshot, &options.addons) {
+    let mut session = match SkriptSession::load_with_data(
+        &options.snapshot,
+        &options.addons,
+        options.addon_data.clone(),
+    ) {
         Ok(session) => session,
         Err(load_error) => {
             let _ = writeln!(error, "error: {load_error}");

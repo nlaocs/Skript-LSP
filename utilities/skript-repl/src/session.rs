@@ -37,6 +37,12 @@ const EVENT_LIST_DOCUMENT: &str = "file:///skript-repl/event-list.sk";
 /// Snapshot loading, input or Event-context validation, parser-host, or transaction failure.
 #[derive(Debug, Error)]
 pub enum SkriptSessionError {
+    /// An explicitly requested data source could not be validated.
+    #[error("invalid addon data: {0}")]
+    AddonData(String),
+    /// The committed result could not be indexed.
+    #[error(transparent)]
+    Analysis(#[from] skript_analysis::Error),
     /// The SSG snapshot could not be loaded or validated.
     #[error("failed to load SSG snapshot {path}: {source}")]
     Snapshot {
@@ -97,6 +103,8 @@ pub enum SkriptSessionError {
 pub struct SkriptSession {
     snapshot_path: PathBuf,
     addon_paths: Vec<PathBuf>,
+    data: Vec<(PathBuf, PathBuf)>,
+    last_document: Option<skript_analysis::DocumentAnalysis>,
     snapshot: SnapshotDescription,
     skript_version: (u32, u32),
     catalog: Arc<syntaxes::Catalog>,
@@ -131,6 +139,16 @@ impl SkriptSession {
         I: IntoIterator<Item = A>,
         A: AsRef<Path>,
     {
+        Self::load_with_data(path, addons, Vec::new())
+    }
+
+    /// Load component paths and pairs of (trusted pin, data file). Reload
+    /// revalidates the same inputs before replacing this session.
+    pub fn load_with_data<P: AsRef<Path>, I: IntoIterator<Item = A>, A: AsRef<Path>>(
+        path: P,
+        addons: I,
+        data: Vec<(PathBuf, PathBuf)>,
+    ) -> Result<Self, SkriptSessionError> {
         let snapshot_path = snapshot_directory(path);
         let loaded = ssg::load_for_parsing(&snapshot_path).map_err(|source| {
             SkriptSessionError::Snapshot {
@@ -138,7 +156,7 @@ impl SkriptSession {
                 source,
             }
         })?;
-        Self::from_snapshot_with_addons(loaded, addons)
+        Self::build(loaded, addons, data)
     }
 
     /// Analyzes an explicitly supplied verified snapshot, including historical
@@ -158,6 +176,14 @@ impl SkriptSession {
         I: IntoIterator<Item = A>,
         A: AsRef<Path>,
     {
+        Self::build(loaded, addons, Vec::new())
+    }
+
+    fn build<I: IntoIterator<Item = A>, A: AsRef<Path>>(
+        loaded: ssg::Snapshot,
+        addons: I,
+        data: Vec<(PathBuf, PathBuf)>,
+    ) -> Result<Self, SkriptSessionError> {
         let snapshot_path = loaded.directory().to_owned();
         let addon_paths = addons
             .into_iter()
@@ -181,7 +207,19 @@ impl SkriptSession {
                 .count(),
         };
         let catalog = Arc::new(loaded.into_catalog());
+        if data.len() > 64 {
+            return Err(SkriptSessionError::AddonData(
+                "too many addon dataset sources".into(),
+            ));
+        }
+        let inputs = data
+            .iter()
+            .map(|(pin, path)| skript_analysis::read_pin(pin).map(|p| (p, path.clone())))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(SkriptSessionError::AddonData)?;
         let mut host = bundled_core::new_parser_host(HostConfig {
+            addon_data_sources: skript_analysis::capture_data(inputs)
+                .map_err(SkriptSessionError::AddonData)?,
             syntax_catalog: Some(Arc::clone(&catalog)),
             ..HostConfig::default()
         })?;
@@ -196,6 +234,8 @@ impl SkriptSession {
         Ok(Self {
             snapshot_path,
             addon_paths,
+            data,
+            last_document: None,
             snapshot,
             skript_version,
             catalog,
@@ -209,8 +249,11 @@ impl SkriptSession {
 
     /// Reloads the configured snapshot and rebuilds the catalog and parser host.
     pub fn reload(&mut self) -> Result<(), SkriptSessionError> {
-        let replacement =
-            Self::load_with_addons(self.snapshot_path.clone(), self.addon_paths.clone())?;
+        let replacement = Self::load_with_data(
+            self.snapshot_path.clone(),
+            self.addon_paths.clone(),
+            self.data.clone(),
+        )?;
         if let Some(transaction) = &self.context_transaction {
             transaction.cancel()?;
         }
@@ -434,6 +477,11 @@ impl SkriptSession {
         RawTreeOptions::for_skript_version(self.skript_version.0, self.skript_version.1)
     }
 
+    /// The last submitted document. A successful reload clears the result.
+    pub fn last_document(&self) -> Option<&skript_analysis::DocumentAnalysis> {
+        self.last_document.as_ref()
+    }
+
     fn analyze_document_inner(
         &mut self,
         input: &str,
@@ -441,6 +489,7 @@ impl SkriptSession {
         let started = Instant::now();
         let revision = self.next_revision;
         self.next_revision = self.next_revision.saturating_add(1);
+        self.last_document = None;
         let result = self.host.parse_document(
             DocumentParseRequest::new(PROJECT_URI, DOCUMENT_URI, revision, input),
             DocumentParserConfig {
@@ -448,13 +497,18 @@ impl SkriptSession {
                 ..DocumentParserConfig::default()
             },
         )?;
-        Ok(DocumentAnalysisReport::from_result(
-            input,
+        let elapsed = started.elapsed();
+        let analysis =
+            skript_analysis::DocumentAnalysis::from_result(&result, self.catalog.clone(), &[])?;
+        let report = DocumentAnalysisReport::from_result(
+            &analysis,
             &self.snapshot,
             result,
             self.catalog.as_ref(),
-            started.elapsed(),
-        ))
+            elapsed,
+        );
+        self.last_document = Some(analysis);
+        Ok(report)
     }
 
     fn analyze_inner(

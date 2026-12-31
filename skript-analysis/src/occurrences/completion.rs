@@ -11,7 +11,7 @@ pub struct Completion {
     pub insert: String,
 }
 
-impl Analysis {
+impl DocumentAnalysis {
     /// Local scalar suggestions at an original UTF-8 insertion point.
     /// None denotes an invalid position. No parsing or publication occurs.
     pub fn completions_at(&self, byte: usize) -> Option<Vec<Completion>> {
@@ -42,11 +42,11 @@ impl Analysis {
         }
         let tail = &self.source[start..code.end];
         let suffix = match variable_edit_end(tail, byte - start) {
-            Ok(Some(end)) if end == prefix.len() + 1 => true,
-            Ok(None) if byte == code.end => false,
+            Ok(Some(end)) => tail.get(byte - start..end)?,
+            Ok(None) if byte == code.end => "",
             _ => return Some(candidates),
         };
-        let Some(header) = self.syntax(root) else {
+        let Some(header) = self.occurrence(root).and_then(|r| r.selection.as_ref()) else {
             return Some(candidates);
         };
         for symbol in self.symbols() {
@@ -56,7 +56,7 @@ impl Analysis {
                     context: header.syntax_context,
                 })
                 || !ascii_identifier(&symbol.name)
-                || !symbol.name.starts_with(typed)
+                || !crate::completion::context::starts(&symbol.name, typed)
             {
                 continue;
             }
@@ -69,10 +69,8 @@ impl Analysis {
                 continue;
             }
             let label = format!("{{_{}}}", symbol.name);
-            let insert = if suffix {
-                label[..label.len() - 1].to_owned()
-            } else {
-                label.clone()
+            let Some(insert) = crate::completion::without_suffix(&label, suffix, false) else {
+                continue;
             };
             candidates.push(Completion {
                 symbol: symbol.id,

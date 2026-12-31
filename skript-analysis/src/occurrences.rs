@@ -1,6 +1,6 @@
 //! Queries over the final accepted tree. Editor recovery trees and failed
 //! alternatives never enter this index.
-use crate::{Analysis, Definition, Error, evidence::*, source::Lines};
+use crate::{Analysis, Definition, DocumentAnalysis, Error, evidence::*, source::Lines};
 use parser_wasm::{
     DocumentParseResult,
     host::{AstNode, CaptureValue, semantic_proof::SemanticWitnesses},
@@ -42,6 +42,10 @@ pub struct Selection {
     /// Unique accepted semantic writer, if witnessed.
     pub provider: Option<String>,
     pub native: bool,
+    pub syntax_context: u64,
+    pub return_type: Option<String>,
+    pub multiplicity:
+        Option<parser_wasm::bindings::nlaocs::skript_parser_addon::types::DynamicMultiplicity>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,7 +118,7 @@ pub struct Symbol {
     pub references: Vec<OccurrenceId>,
 }
 
-impl Analysis {
+impl DocumentAnalysis {
     pub fn occurrences(&self) -> &[Occurrence] {
         &self.index.items
     }
@@ -138,6 +142,8 @@ impl Analysis {
                 })
         })
     }
+}
+impl Analysis {
     /// Accepted metadata, capture slots and public records behind a selection.
     pub fn syntax(&self, id: OccurrenceId) -> Option<&AstNode> {
         self.result.ast.nodes.get(self.occurrence(id)?.node?)
@@ -148,9 +154,9 @@ pub(crate) struct Index {
     generation: u64,
     items: Vec<Occurrence>,
     symbols: Vec<Symbol>,
-    lines: Lines,
+    pub(crate) lines: Lines,
     code: Vec<(TextRange, OccurrenceId)>,
-    blocked: Vec<TextRange>,
+    pub(crate) blocked: Vec<TextRange>,
 }
 
 impl Index {
@@ -303,6 +309,9 @@ fn selection(node: &AstNode, witnesses: &SemanticWitnesses<'_>) -> Selection {
         pattern: metadata("parser.pattern"),
         provider: witnesses.unique_issuer(node).map(str::to_owned),
         native,
+        syntax_context: node.syntax_context,
+        return_type: summary.and_then(|s| s.return_type.clone()),
+        multiplicity: summary.and_then(|s| s.multiplicity),
     }
 }
 

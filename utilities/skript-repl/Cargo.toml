@@ -10,6 +10,7 @@ parser-wasm = { path = "../../parser-wasm" }
 rustyline = { version = "=18.0.1", default-features = false }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.145", features = ["raw_value"] }
+skript-analysis = { path = "../../skript-analysis" }
 skript-parser = { path = "../../skript-parser" }
 ssg = { path = "../../ssg" }
 syntax-pattern-parser = { path = "../../syntax-pattern-parser" }

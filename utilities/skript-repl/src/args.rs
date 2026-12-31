@@ -15,6 +15,8 @@ ARGS:
 OPTIONS:
     -s, --snapshot <PATH>    SSG schema 3..7 directory, or its Manifest.json
         --addon <PATH>       Load a parser WASM component; may be repeated
+        --addon-data <PIN> <DATA>
+                             Bind a dataset using a trusted JSON pin (repeatable)
         --event <HEADER>     Parse Effects inside this Event context
         --section <HEADER>   Push a Section context; may be repeated
         --json               Emit structured JSON
@@ -71,6 +73,8 @@ pub struct CliOptions {
     pub no_color: bool,
     /// Optional parser WASM components loaded in command-line order.
     pub addons: Vec<PathBuf>,
+    /// Pairs of authorization and data paths.
+    pub addon_data: Vec<(PathBuf, PathBuf)>,
     /// Event header applied before one-shot or REPL parsing.
     pub event: Option<String>,
     /// Section headers pushed from outermost to innermost before parsing.
@@ -101,6 +105,7 @@ impl CliOptions {
         let mut output = OutputFormat::Human;
         let mut no_color = false;
         let mut addons = Vec::new();
+        let mut addon_data = Vec::new();
         let mut event = None;
         let mut sections = Vec::new();
         let mut force_repl = false;
@@ -133,6 +138,16 @@ impl CliOptions {
             }
             if value == OsStr::new("--repl") {
                 force_repl = true;
+                continue;
+            }
+            if value == OsStr::new("--addon-data") {
+                let mut path = || {
+                    values
+                        .next()
+                        .map(PathBuf::from)
+                        .ok_or("--addon-data requires a pin and a data file")
+                };
+                addon_data.push((path()?, path()?));
                 continue;
             }
             if value == OsStr::new("--addon") {
@@ -225,6 +240,7 @@ impl CliOptions {
             output,
             no_color,
             addons,
+            addon_data,
             event,
             sections,
             mode,

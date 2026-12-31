@@ -103,15 +103,14 @@ impl<'a> Pool<'a> {
         };
         if end > self.offset {
             let suffix = &self.source[self.offset..end];
-            let suffix = if item.insert_text_format == Some(InsertTextFormat::SNIPPET) {
-                escape(suffix)
-            } else {
-                suffix.to_owned()
-            };
-            let Some(prefix) = edit.new_text.strip_suffix(&suffix) else {
+            let Some(prefix) = skript_analysis::completion::without_suffix(
+                &edit.new_text,
+                suffix,
+                item.insert_text_format == Some(InsertTextFormat::SNIPPET),
+            ) else {
                 return;
             };
-            edit.new_text = prefix.to_owned();
+            edit.new_text = prefix;
             let Ok(position) = self.lines.position(self.source, self.offset) else {
                 return;
             };

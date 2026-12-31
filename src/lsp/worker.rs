@@ -113,14 +113,13 @@ pub(super) fn parser_factory() -> Factory {
         let snapshot =
             ssg::load_for_parsing(&config.snapshot_path).map_err(|error| error.to_string())?;
         let catalog = Arc::new(snapshot.into_catalog());
-        if config.addon_data_sources.len()>64 {return Err("too many addon dataset sources".into());}
-        let mut remaining=16 * 1024 * 1024;
-        let mut addon_data_sources=Vec::new();
-        for source in config.addon_data_sources {
-            let captured=parser_wasm::host::AddonDataSource::from_file_with_budget(source.pin,source.path,remaining)?;
-            remaining-=captured.byte_length();
-            addon_data_sources.push(captured);
-        }
+        let addon_data_sources = skript_analysis::capture_data(
+            config
+                .addon_data_sources
+                .into_iter()
+                .map(|source| (source.pin, source.path))
+                .collect(),
+        )?;
         let mut host = crate::new_parser_host(HostConfig {
             syntax_catalog: Some(Arc::clone(&catalog)),
             addon_data_sources,
@@ -361,6 +360,13 @@ impl Analyzer for ParserAnalyzer {
         let mut completion_error = None;
         let outcome = match result {
             Ok(mut result) => {
+                let analysis = skript_analysis::DocumentAnalysis::from_result(
+                    &result,
+                    self.catalog.clone(),
+                    &[],
+                )
+                .map(Arc::new)
+                .map_err(|e| e.to_string());
                 result.ast = result.editor_ast();
                 let semantic_result = semantic.take().map(Ok).unwrap_or_else(|| {
                     semantic::Document::from_result_with_host(
@@ -421,10 +427,11 @@ impl Analyzer for ParserAnalyzer {
                     annotations_error=Some("semantic transfer authority changed before publication".into());
                 }
                 // Conversion and recursive destruction stay on the worker's large stack.
-                match completion::Document::from_result(
+                match completion::Document::from_analysis(
                     &result,
                     Arc::clone(&job.source),
                     Arc::clone(&self.completions),
+                    analysis.as_ref().ok().cloned(),
                 ) {
                     Ok(mut snapshot) => {
                         snapshot.semantic_types = semantic.clone();
@@ -447,7 +454,9 @@ impl Analyzer for ParserAnalyzer {
                         Err(error) => semantic_error = Some(error),
                     }
                 }
-                match diagnostics::from_result(&job.uri, &result) {
+                match analysis
+                    .and_then(|a| diagnostics::project(&job.uri, a.source(), a.diagnostics()))
+                {
                     Ok(mut diagnostics) => {
                         flow_range = diagnostics.len()..diagnostics.len() + flow_diagnostics.len();
                         diagnostics.append(&mut flow_diagnostics);

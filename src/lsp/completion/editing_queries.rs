@@ -2,32 +2,43 @@
 use super::*;
 
 impl Document {
-    pub(super) fn editing_query_at(&self,line:&Line,offset:usize,snippets:bool)->Result<Option<(CompletionList,bool)>,String>{
-        let mut items=Vec::new();let mut exclusive=false;let mut incomplete=false;let mut seen=HashSet::new();
-        'batches: for batch in &self.editor_queries {
-            let [origin]=batch.span.origins.as_slice() else{continue};
-            let start=usize::try_from(origin.original_range.start).map_err(|_|"editing source overflow")?;
-            let end=usize::try_from(origin.original_range.end).map_err(|_|"editing source overflow")?;
-            if start<line.code_start||end>line.range.end||self.source.get(start..end)!=Some(batch.input.as_str()){continue;}
-            for proposal in &batch.output.proposals {
-                let range=TextRange::new(start+proposal.start,start+proposal.end);
-                if range.start>offset||offset>range.end {continue;}
-                exclusive|=batch.output.exclusive&&!batch.output.inferred;incomplete|=!batch.output.complete||batch.output.inferred;
-                let prefix=&self.source[range.start..offset];let suffix=&self.source[offset..range.end];
-                if !proposal.filter_text.starts_with(prefix)||!proposal.filter_text.ends_with(suffix){continue;}
-                let identity=format!("editor-query:{}:{}",batch.owner,proposal.id);
-                if !seen.insert(identity.clone()) {continue;}
-                let insertion=if snippets {proposal.snippet.as_ref().unwrap_or(&proposal.insert_text)}else{&proposal.insert_text};
-                let label=if batch.output.inferred&&!proposal.label.starts_with("[inferred] "){format!("[inferred] {}",proposal.label)}else{proposal.label.clone()};
-                let mut item=self.item(&label,insertion,&proposal.detail,&identity,CompletionItemKind::METHOD,range,snippets&&proposal.snippet.is_some())?;
-                item.filter_text=Some(proposal.filter_text.clone());
-                item.sort_text=Some(format!("{:04}",items.len()));
-                item.data=Some(serde_json::json!({"syntaxIdentity":identity,"addonProposal":{"owner":batch.owner,"id":proposal.id,"contextVerified":false,"queryContextVerified":true,"semanticGuarantee":false,"certainty":if batch.output.inferred {"inferred"}else{"unverified"},"source":"live-prefix-editor-query"}}));
-                item.documentation=Some(super::super::hover_text::markup(super::super::hover_text::render_cached("Member proposal",&[
-                    ("Provider",batch.owner.clone()),("Status","Provider queried in the current context; candidate semantics are unverified. Runtime access, overload selection and execution are unverified.".into()),
+    pub(super) fn editing_query_at(
+        &self,
+        line: &Line,
+        offset: usize,
+        snippets: bool,
+    ) -> Result<Option<(CompletionList, bool)>, String> {
+        let result = skript_analysis::completion::members(
+            &self.editor_queries,
+            &self.source,
+            TextRange::new(line.code_start, line.range.end),
+            offset,
+            snippets,
+        );
+        let exclusive = result.exclusive;
+        let incomplete = result.incomplete;
+        let mut items = Vec::new();
+        for candidate in result.items {
+            let proposal = candidate.proposal;
+            let identity = candidate.identity;
+            let mut item = self.item(
+                &candidate.label,
+                candidate.insert,
+                &proposal.detail,
+                &identity,
+                CompletionItemKind::METHOD,
+                candidate.replace,
+                candidate.snippet,
+            )?;
+            item.filter_text = Some(proposal.filter_text.clone());
+            item.sort_text = Some(format!("{:04}", items.len()));
+            item.data = Some(
+                serde_json::json!({"syntaxIdentity":identity,"addonProposal":{"owner":candidate.owner,"id":proposal.id,"contextVerified":false,"queryContextVerified":true,"semanticGuarantee":false,"certainty":if candidate.inferred {"inferred"}else{"unverified"},"source":"live-prefix-editor-query"}}),
+            );
+            item.documentation=Some(super::super::hover_text::markup(super::super::hover_text::render_cached("Member proposal",&[
+                    ("Provider",candidate.owner.to_owned()),("Status","Provider queried in the current context; candidate semantics are unverified. Runtime access, overload selection and execution are unverified.".into()),
                     ("Description",proposal.documentation.clone())],None,&self.index.documentation_format),&self.index.documentation_format));
-                items.push(item);if items.len()==MAX_ITEMS{incomplete=true;break 'batches;}
-            }
+            items.push(item);
         }
         Ok((exclusive||!items.is_empty()).then_some((CompletionList {is_incomplete:incomplete,items},exclusive)))
     }

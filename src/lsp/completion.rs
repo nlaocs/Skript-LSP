@@ -10,9 +10,7 @@ use lsp_types::{
 };
 use parser_wasm::{DocumentParseResult, host::AstNode};
 use skript_analysis::source::{self as cursor, Lexical, lexical_context};
-use skript_parser::{
-    FunctionDefinition, FunctionScope, RawNodeId, RawNodeKind, RawTriviaKind, TextRange,
-};
+use skript_parser::{FunctionDefinition, FunctionScope, RawNodeId, RawNodeKind, TextRange};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
@@ -46,17 +44,15 @@ use structure::{EntryScope, Scope};
 
 // Bound transfer and retained menu state; incomplete results are recomputed as
 // the prefix narrows. All kinds use the same ranking before this limit.
-const MAX_ITEMS: usize = 512;
-const MAX_VARIANTS: usize = 16;
-const MAX_TEMPLATE_BYTES: usize = 1024;
+#[cfg(test)]
+use skript_analysis::completion::MAX_VARIANTS;
+use skript_analysis::completion::{
+    MAX_ITEMS, MAX_TEMPLATE_BYTES, Part, TemplateEdit, escape, normalize_parts, preview, render,
+    templates, variants,
+};
 const MAX_SYNTAX_SOURCE_BYTES: usize = 256 * 1024;
 const MAX_CONTINUATION_BYTES: usize = 4096;
 
-#[derive(Clone)]
-enum Part {
-    Text(String),
-    Slot(String),
-}
 #[derive(Clone)]
 struct Template {
     finite_capture: bool,
@@ -219,37 +215,12 @@ impl CatalogIndex {
                     index.limited = true;
                     index.typing.as_mut().unwrap().complete_patterns = false;
                 }
-                let variants = variants(
+                for (leading, parts) in templates(
+                    syntax,
                     &pattern.parsed.elements,
-                    0,
-                    &mut index.limited,
                     catalog.plural_rules(),
-                );
-                let mut seen = HashSet::new();
-                for mut parts in variants {
-                    if let Syntax::Event(event) = syntax {
-                        if event.has_on_prefix {
-                            parts.insert(0, Part::Text("on ".into()));
-                        }
-                    }
-                    if matches!(
-                        syntax.kind(),
-                        SyntaxKind::Event | SyntaxKind::Section | SyntaxKind::Structure
-                    ) {
-                        parts.push(Part::Text(":".into()));
-                    }
-                    parts = normalize_parts(parts);
-                    let leading = parts
-                        .iter()
-                        .take_while(|p| matches!(p, Part::Text(_)))
-                        .map(|p| match p {
-                            Part::Text(t) => t.as_str(),
-                            _ => unreachable!(),
-                        })
-                        .collect::<String>();
-                    if leading.trim().is_empty() || !seen.insert(render(&parts, true)) {
-                        continue;
-                    }
+                    &mut index.limited,
+                ) {
                     index.templates.push(Template {
                         finite_capture: false,
                         documentation: Some(Arc::clone(&documentation)),
@@ -268,156 +239,7 @@ impl CatalogIndex {
     }
 }
 
-fn variants(
-    elements: &[SpannedPatternElement],
-    depth: usize,
-    limited: &mut bool,
-    plural_rules: &syntax_pattern_parser::syntax::PluralRules,
-) -> Vec<Vec<Part>> {
-    if depth > 32 {
-        *limited = true;
-        return Vec::new();
-    }
-    let mut output = vec![Vec::new()];
-    for element in elements {
-        let choices = match &element.value {
-            PatternElement::Literal(text) => vec![vec![Part::Text(text.clone())]],
-            PatternElement::TypeExpr(types) => vec![vec![Part::Slot(
-                types.display_with(plural_rules).to_string(),
-            )]],
-            PatternElement::Regex(_) => vec![vec![Part::Slot("value".into())]],
-            PatternElement::Group(group) => variants(group, depth + 1, limited, plural_rules),
-            PatternElement::Choice(branches) => {
-                let mut choices = Vec::new();
-                for branch in branches {
-                    choices.extend(variants(branch, depth + 1, limited, plural_rules));
-                    if choices.len() > MAX_VARIANTS {
-                        choices.truncate(MAX_VARIANTS);
-                        *limited = true;
-                        break;
-                    }
-                }
-                choices
-            }
-            PatternElement::Option(option) => {
-                let mut choices = vec![Vec::new()];
-                choices.extend(variants(option, depth + 1, limited, plural_rules));
-                choices
-            }
-            PatternElement::ParseTag(_) | PatternElement::ParseMark(_) | PatternElement::Empty => {
-                vec![Vec::new()]
-            }
-        };
-        let mut next = Vec::new();
-        'products: for prefix in &output {
-            for choice in &choices {
-                if next.len() == MAX_VARIANTS {
-                    *limited = true;
-                    break 'products;
-                }
-                let mut parts = prefix.clone();
-                parts.extend(choice.clone());
-                if parts
-                    .iter()
-                    .map(|p| match p {
-                        Part::Text(t) | Part::Slot(t) => t.len(),
-                    })
-                    .sum::<usize>()
-                    > MAX_TEMPLATE_BYTES
-                {
-                    *limited = true;
-                    continue;
-                }
-                next.push(parts);
-            }
-        }
-        output = next;
-    }
-    output
-}
-fn escape(text: &str) -> String {
-    text.replace('\\', "\\\\")
-        .replace('$', "\\$")
-        .replace('}', "\\}")
-}
-fn normalize_parts(parts: Vec<Part>) -> Vec<Part> {
-    let mut output = Vec::new();
-    for part in parts {
-        match part {
-            Part::Text(text) => match output.last_mut() {
-                Some(Part::Text(previous)) => previous.push_str(&text),
-                _ => output.push(Part::Text(text)),
-            },
-            part => output.push(part),
-        }
-    }
-    for part in &mut output {
-        if let Part::Text(text) = part {
-            let leading = text.starts_with(char::is_whitespace);
-            let trailing = text.ends_with(char::is_whitespace);
-            let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            *text = if normalized.is_empty() {
-                if leading { " ".into() } else { String::new() }
-            } else {
-                format!(
-                    "{}{}{}",
-                    if leading { " " } else { "" },
-                    normalized,
-                    if trailing { " " } else { "" }
-                )
-            };
-        }
-    }
-    if let Some(Part::Text(first)) = output.first_mut() {
-        *first = first.trim_start().to_owned();
-    }
-    if let Some(Part::Text(last)) = output.last_mut() {
-        *last = last.trim_end().to_owned();
-    }
-    output
-}
-fn preview(parts: &[Part]) -> String {
-    parts
-        .iter()
-        .map(|part| match part {
-            Part::Text(text) => text.clone(),
-            Part::Slot(label) => format!("%{label}%"),
-        })
-        .collect::<String>()
-}
-fn render(parts: &[Part], snippets: bool) -> String {
-    let mut output = String::new();
-    let mut slot = 0;
-    for part in parts {
-        match part {
-            Part::Text(text) => {
-                output.push_str(&if snippets { escape(text) } else { text.clone() })
-            }
-            Part::Slot(label) if snippets => {
-                slot += 1;
-                output.push_str(&format!("${{{slot}:{}}}", escape(label)));
-            }
-            Part::Slot(_) => break,
-        }
-    }
-    output
-}
-
-#[derive(Clone)]
-struct Line {
-    node: Option<RawNodeId>,
-    scope: Scope,
-    range: TextRange,
-    code_start: usize,
-    // Single Exact origin and original line bytes, from the current parsed tree.
-    exact_source: bool,
-    parent: Option<RawNodeId>,
-    ancestors: Vec<RawNodeId>,
-    root: bool,
-    section: bool,
-    blocked: bool,
-    comments: Vec<TextRange>,
-}
+use skript_analysis::completion::context::{self, Line, exact_native, starts, word};
 struct Variable {
     source: String,
     parent: Option<RawNodeId>,
@@ -429,6 +251,7 @@ pub(super) struct Document {
     dynamic_patterns: dynamic_patterns::View,
     provider_completions: providers::Snapshot,
     editor_queries: Vec<parser_wasm::host::EditorCompletionBatch>,
+    pub(super) analysis: Option<Arc<skript_analysis::DocumentAnalysis>>,
     source: Arc<str>,
     lines: LineIndex,
     context: BTreeMap<u32, Line>,
@@ -445,12 +268,6 @@ pub(super) struct Document {
     pub(super) semantic_types: Option<Arc<super::semantic::Document>>,
 }
 
-fn exact_native(span: &skript_parser::MappedSpan) -> Option<TextRange> {
-    let [origin] = span.origins.as_slice() else {
-        return None;
-    };
-    (origin.kind == skript_parser::OriginKind::Exact).then_some(origin.original_range)
-}
 fn exact_node(node: &AstNode, source: &str) -> Option<TextRange> {
     let [origin] = node.span.origins.as_slice() else {
         return None;
@@ -483,6 +300,7 @@ impl Document {
         Ok(Self {
             dynamic_patterns: dynamic_patterns::View::default(),
             provider_completions: providers::Snapshot::default(),
+            analysis: None,
             editor_queries: Vec::new(),
             source,
             lines,
@@ -526,10 +344,19 @@ impl Document {
                     Lexical::String | Lexical::Comment
                 )
     }
+    #[cfg(test)]
     pub fn from_result(
         result: &DocumentParseResult,
         source: Arc<str>,
         index: Arc<CatalogIndex>,
+    ) -> Result<Self, String> {
+        Self::from_analysis(result, source, index, None)
+    }
+    pub(super) fn from_analysis(
+        result: &DocumentParseResult,
+        source: Arc<str>,
+        index: Arc<CatalogIndex>,
+        analysis: Option<Arc<skript_analysis::DocumentAnalysis>>,
     ) -> Result<Self, String> {
         if source.as_ref() != result.source.original() {
             return Err("completion source differs from parsed revision".into());
@@ -548,9 +375,15 @@ impl Document {
         for range in &blocked {
             lines.range(&source, *range)?;
         }
-        let mut context = raw_context(&result.raw_tree, &source, &lines, true)?;
-        let entry_scopes = structure::apply(result, &mut context);
-        let provider_completions = providers::collect_or_suppress(result,&source,&context,&lines,&blocked);
+        let (context, entry_scopes) = if let Some(a) = &analysis {
+            (a.editing_lines().clone(), a.entry_scopes().to_vec())
+        } else {
+            let mut context = raw_context(&result.raw_tree, &source, &lines, true)?;
+            let entries = context::apply(result, &mut context);
+            (context, entries)
+        };
+        let provider_completions =
+            providers::collect_or_suppress(result, &source, &context, &lines, &blocked);
         let nodes = result
             .ast
             .nodes
@@ -682,6 +515,7 @@ impl Document {
             context,
             entry_scopes,
             provider_completions,
+            analysis,
             editor_queries: result.editor_completions.clone(),
             variables,
             parameters,
@@ -744,18 +578,7 @@ impl Document {
             };
             &fallback
         };
-        if line.blocked
-            || offset < line.code_start
-            || line
-                .comments
-                .iter()
-                .any(|r| r.start <= offset && offset <= r.end)
-            || line
-                .comments
-                .iter()
-                .chain(&self.blocked)
-                .any(|r| r.start <= offset && offset < r.end || r.is_empty() && r.start == offset)
-        {
+        if context::blocked(line, offset, &self.blocked) {
             return Ok(empty());
         }
         let query_line = self.structure_query_line(line, offset);
@@ -1003,6 +826,11 @@ impl Document {
                     }
                 }
             }
+            let locals = self
+                .analysis
+                .as_ref()
+                .and_then(|a| a.completions_at(offset))
+                .unwrap_or_default();
             for variable in self.variables.iter().filter(|_| references) {
                 if variable.local
                     && (variable.observed >= offset
@@ -1027,15 +855,23 @@ impl Document {
                     })
                     && seen.insert(variable.source.as_str())
                 {
-                    items.push_matching(self.item(
-                        &variable.source,
-                        &variable.source,
-                        "variable reference history; binding and type are unknown",
-                        &format!("variable:{}", variable.source),
-                        CompletionItemKind::VARIABLE,
-                        TextRange::new(start, end),
-                        false,
-                    )?, search);
+                    // A witnessed local has an exact edit. Retain history-based
+                    // suggestions for other variables, including incomplete input.
+                    let local = locals
+                        .iter()
+                        .find(|c| c.label == variable.source && c.replace.start == start);
+                    items.push_matching(
+                        self.item(
+                            &variable.source,
+                            local.map_or(&variable.source, |c| &c.insert),
+                            "variable reference history; binding and type are unknown",
+                            &format!("variable:{}", variable.source),
+                            CompletionItemKind::VARIABLE,
+                            local.map_or(TextRange::new(start, end), |c| c.replace),
+                            false,
+                        )?,
+                        search,
+                    );
                 }
             }
         }
@@ -1226,21 +1062,11 @@ impl Document {
                 line.code_start
             };
             for template in self.all_templates() {
-                if self.dynamic_patterns.owns(&template.identity) { continue; }
-                let allowed = if line.root {
-                    matches!(template.kind, SyntaxKind::Structure | SyntaxKind::Event)
-                } else if expression {
-                    matches!(template.kind, SyntaxKind::Expression)
-                } else {
-                    matches!(
-                        template.kind,
-                        SyntaxKind::Effect | SyntaxKind::Section | SyntaxKind::Condition
-                    )
-                };
-                if !allowed
+                if self.dynamic_patterns.owns(&template.identity) {
+                    continue;
+                }
+                if !context::allows(template.kind, line.root, expression, line.scope)
                     || template.finite_capture && !finite_captures_current
-                    || matches!(line.scope, Scope::Conditions)
-                        && matches!(template.kind, SyntaxKind::Effect | SyntaxKind::Section)
                     || !template.folded.starts_with(&folded_query)
                 {
                     continue;
@@ -1317,42 +1143,17 @@ impl Document {
         line: &Line,
         snippets: bool,
     ) -> Result<(CompletionItem, bool), String> {
-        let header = matches!(
-            template.kind,
-            SyntaxKind::Event | SyntaxKind::Section | SyntaxKind::Structure
-        );
         let end = word_end;
-        let after = &self.source[end..line.range.end];
-        let colon_end = ((header || line.section) && after.trim_start().starts_with(':'))
-            .then(|| end + after.len() - after.trim_start().len() + 1);
-        let tail_start = colon_end.unwrap_or(end);
-        // Native comment trivia is outside the edit and is not an argument.
-        // Keep real source suffixes, including a # inside a string literal.
-        let tail_end = line.comments.iter().filter(|comment|
-            comment.start >= tail_start && comment.end <= line.range.end
-                && self.source[comment.end..line.range.end].trim().is_empty())
-            .map(|comment| comment.start).min().unwrap_or(line.range.end);
-        let suffix = !self.source[tail_start..tail_end].trim().is_empty();
-        let use_snippets = snippets && !suffix;
-        let mut insertion = if suffix {
-            // Preserve arguments and fixed words already present to the right.
-            template
-                .leading
-                .split_whitespace()
-                .take(query.split_whitespace().count().max(1))
-                .collect::<Vec<_>>()
-                .join(" ")
-        } else {
-            render(&template.parts, use_snippets)
-        };
-        if colon_end.is_some() {
-            // Keep the original colon outside the edit even when a plain-text
-            // template stops before its first argument slot.
-            insertion = insertion.trim_end_matches(':').trim_end().to_owned();
+        let (insertion, use_snippets, suffix) = TemplateEdit {
+            source: &self.source,
+            line_end: line.range.end,
+            section: line.section,
+            comments: &line.comments,
+            kind: template.kind,
+            leading: &template.leading,
+            parts: &template.parts,
         }
-        if self.source[end..line.range.end].starts_with(char::is_whitespace) {
-            insertion = insertion.trim_end().to_owned();
-        }
+        .insertion(query, word_end, snippets);
         let label = preview(&template.parts);
         let detail = if template.kind == SyntaxKind::Expression {
             format!(
@@ -1475,93 +1276,10 @@ impl Document {
 fn raw_context(
     tree: &skript_parser::RawTree,
     source: &str,
-    lines: &LineIndex,
+    _lines: &LineIndex,
     references: bool,
 ) -> Result<BTreeMap<u32, Line>, String> {
-    let mut context = BTreeMap::new();
-    let mut ambiguous = HashSet::new();
-    for node in tree.iter() {
-        let Some(range) = exact_native(&node.line.span) else {
-            continue;
-        };
-        let Some(text) = source.get(range.start..range.end) else {
-            continue;
-        };
-        let text = text.trim_end_matches('\n').trim_end_matches('\r');
-        if text != node.line.raw_text || !text.starts_with(&node.line.indentation.text) {
-            continue;
-        }
-        let row = lines.position(source, range.start)?.line;
-        if context.contains_key(&row) {
-            ambiguous.insert(row);
-        }
-        let mut ancestors = Vec::new();
-        let mut editing_parent = node.parent;
-        if node.kind == RawNodeKind::Blank {
-            while let Some(parent) = editing_parent.and_then(|id| tree.get(id)) {
-                if parent.line.indentation.text.len() < node.line.indentation.text.len() {
-                    break;
-                }
-                editing_parent = parent.parent;
-            }
-        }
-        let mut parent = if references { editing_parent } else { None };
-        while let Some(id) = parent {
-            if ancestors.len() >= tree.nodes.len() {
-                return Err("cyclic completion RawTree".into());
-            }
-            let ancestor = tree.get(id).ok_or("missing completion parent")?;
-            if exact_native(&ancestor.line.span).is_none() {
-                ancestors.clear();
-                break;
-            }
-            ancestors.push(id);
-            parent = ancestor.parent;
-        }
-        context.insert(
-            row,
-            Line {
-                node: Some(node.id),
-                scope: if editing_parent.is_none() && node.line.indentation.text.is_empty() {
-                    Scope::Statements
-                } else if references {
-                    Scope::Raw
-                } else {
-                    Scope::Pending
-                },
-                range: TextRange::new(range.start, range.start + text.len()),
-                code_start: range.start + node.line.indentation.text.len(),
-                exact_source: references,
-                parent: editing_parent,
-                ancestors,
-                root: editing_parent.is_none() && node.line.indentation.text.is_empty(),
-                section: node.kind == RawNodeKind::Section,
-                blocked: matches!(node.kind, RawNodeKind::Comment | RawNodeKind::Invalid),
-                comments: node
-                    .line
-                    .trailing_trivia
-                    .iter()
-                    .filter(|t| {
-                        matches!(
-                            t.kind,
-                            RawTriviaKind::LineComment | RawTriviaKind::BlockComment
-                        )
-                    })
-                    .flat_map(|t| t.span.origins.iter().map(|o| o.original_range))
-                    .collect(),
-            },
-        );
-    }
-    for row in ambiguous {
-        context.remove(&row);
-    }
-    Ok(context)
-}
-fn starts(text: &str, prefix: &str) -> bool {
-    text.to_lowercase().starts_with(&prefix.to_lowercase())
-}
-fn word(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '-')
+    context::raw_context(tree, source, &cursor::Lines::new(source), references)
 }
 fn overlaps(a: TextRange, b: TextRange) -> bool {
     a.start < b.end && b.start < a.end || a.is_empty() && b.start <= a.start && a.start < b.end
@@ -1602,6 +1320,7 @@ impl Document {
         Self {
             dynamic_patterns: dynamic_patterns::View::default(),
             provider_completions: providers::Snapshot::default(),
+            analysis: None,
             editor_queries: Vec::new(),
             source,
             lines,

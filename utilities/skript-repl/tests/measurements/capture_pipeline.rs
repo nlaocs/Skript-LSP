@@ -64,8 +64,14 @@ fn measure() {
                 "{suffix}: component fault"
             );
             let started = Instant::now();
+            let analysis = skript_analysis::DocumentAnalysis::from_result(
+                &result,
+                session.catalog.clone(),
+                &[],
+            )
+            .unwrap();
             let report = DocumentAnalysisReport::from_result(
-                &input,
+                &analysis,
                 &session.snapshot,
                 result,
                 session.catalog.as_ref(),
