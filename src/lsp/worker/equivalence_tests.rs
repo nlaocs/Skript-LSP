@@ -1,10 +1,14 @@
 //! Actual ParserAnalyzer outputs after changed input versus a fresh current parse.
 mod mixed_provider_tests;
+mod publication;
 use super::*;
 use lsp_types::{DiagnosticSeverity, MarkupKind, NumberOrString, Position, Range};
 
 fn analyzer() -> ParserAnalyzer {
-    let catalog = crate::lsp::test_support::runtime_catalog();
+    analyzer_with_catalog(crate::lsp::test_support::runtime_catalog())
+}
+
+fn analyzer_with_catalog(catalog: Arc<syntaxes::Catalog>) -> ParserAnalyzer {
     let host = crate::new_parser_host(HostConfig {
         syntax_catalog: Some(Arc::clone(&catalog)),
         runtime_profile: parser_wasm::RuntimeProfile {

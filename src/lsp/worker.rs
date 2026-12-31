@@ -19,12 +19,19 @@ use std::{
 
 #[derive(Clone, Debug)]
 pub(super) struct Control {
+    pub input: skript_analysis::Revision,
     pub token: DocumentCancellationToken,
     cancelled_at: Arc<Mutex<Option<Instant>>>,
 }
 impl Control {
+    #[cfg(test)]
     pub fn new() -> Self {
+        Self::for_input(skript_analysis::Revisions::default().start("", 0, 0))
+    }
+
+    pub fn for_input(input: skript_analysis::Revision) -> Self {
         Self {
+            input,
             token: DocumentCancellationToken::new(),
             cancelled_at: Arc::new(Mutex::new(None)),
         }
@@ -61,6 +68,7 @@ pub(super) enum Outcome {
 }
 pub(super) struct Analysis {
     pub outcome: Outcome,
+    pub flow_range: std::ops::Range<usize>,
     pub hover: Option<hover::Document>,
     pub semantic: Option<Arc<semantic::Document>>,
     pub inlay: Option<Arc<inlay::Document>>,
@@ -346,6 +354,7 @@ impl Analyzer for ParserAnalyzer {
         let mut inlay = None;
         let mut annotations_error = None;
         let mut flow_diagnostics = Vec::new();
+        let mut flow_range = 0..0;
         let mut semantic_tokens = None;
         let mut semantic_error = None;
         let mut completion = None;
@@ -440,6 +449,7 @@ impl Analyzer for ParserAnalyzer {
                 }
                 match diagnostics::from_result(&job.uri, &result) {
                     Ok(mut diagnostics) => {
+                        flow_range = diagnostics.len()..diagnostics.len() + flow_diagnostics.len();
                         diagnostics.append(&mut flow_diagnostics);
                         if let Some(reason) = &project_incomplete {
                             let mut notice = diagnostics::fatal(
@@ -486,6 +496,7 @@ impl Analyzer for ParserAnalyzer {
         };
         Analysis {
             outcome,
+            flow_range,
             hover,
             semantic,
             inlay,

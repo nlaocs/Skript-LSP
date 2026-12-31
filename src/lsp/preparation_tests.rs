@@ -51,7 +51,7 @@ fn fixture(source: &str) -> (Documents, Job, ProjectSource, Connection, Connecti
         source: Arc::from("producer:\n    hold"),
     };
     let mut documents = Documents::new(Default::default());
-    documents.project_epoch = 30;
+    documents.revisions.advance().unwrap();
     documents.open.insert(
         target.uri.clone(),
         document(Arc::clone(&target.source), 10, 101, 120, 7),
@@ -60,10 +60,17 @@ fn fixture(source: &str) -> (Documents, Job, ProjectSource, Connection, Connecti
         producer.uri.clone(),
         document(Arc::clone(&producer.source), 20, 202, 220, 2),
     );
+    for (uri, document) in &mut documents.open {
+        document.control = Control::for_input(documents.revisions.start(
+            uri.as_str(),
+            document.generation,
+            document.source_epoch,
+        ));
+    }
     let job = Job {
         uri: producer.uri.clone(),
         project: Some(Arc::new(ProjectSnapshot {
-            epoch: 30,
+            epoch: documents.revisions.epoch(),
             root: std::env::temp_dir(),
             open: vec![target.clone(), producer.clone()],
         })),
@@ -337,7 +344,7 @@ fn native_attempt_order_does_not_confuse_an_older_queued_job_with_older_informat
 
 #[test]
 fn source_generation_epoch_content_producer_and_project_fences_reject_old_notifications() {
-    for mutation in 0..8 {
+    for mutation in 0..10 {
         let (mut documents, mut job, mut target, server, client) = fixture("hold:\n    hold");
         match mutation {
             0 => target.generation += 1,
@@ -345,11 +352,16 @@ fn source_generation_epoch_content_producer_and_project_fences_reject_old_notifi
             2 => target.source = Arc::from("hold:\n    different"),
             3 => target.uri = "file:///closed.sk".parse().unwrap(),
             4 => job.revision += 1,
-            5 => documents.project_epoch += 1,
+            5 => documents.revisions.advance().unwrap(),
             6 => job.control.cancel(),
             7 => {
                 documents.open.remove(&target.uri);
             }
+            8 => {
+                job.control =
+                    Control::for_input(documents.revisions.start(job.uri.as_str(), 20, 202))
+            }
+            9 => documents.revisions.replace_environment(),
             _ => unreachable!(),
         }
         assert!(

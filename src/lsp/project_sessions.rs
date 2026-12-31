@@ -4,7 +4,7 @@ use super::*;
 impl Documents {
     pub(super) fn project_snapshot(&self) -> Option<project::ProjectSnapshot> {
         Some(project::ProjectSnapshot {
-            epoch: self.project_epoch,
+            epoch: self.revisions.epoch(),
             root: self.project_root.as_ref()?.clone(),
             open: self
                 .open
@@ -28,10 +28,7 @@ impl Documents {
         if self.project_root.is_none() {
             return Ok(());
         }
-        self.project_epoch = self
-            .project_epoch
-            .checked_add(1)
-            .ok_or("project epoch exhausted")?;
+        self.revisions.advance()?;
         self.semantic_project.clear();
         let snapshot = Arc::new(self.project_snapshot().expect("project root checked"));
         let mut uris = self.open.keys().cloned().collect::<Vec<_>>();
@@ -49,7 +46,11 @@ impl Documents {
             document.cancel_requests(connection, ErrorCode::ContentModified)?;
             document.refresh_completion(connection, &uri, "project-changed")?;
             document.control.cancel();
-            document.control = Control::new();
+            document.control = Control::for_input(self.revisions.start(
+                uri.as_str(),
+                document.generation,
+                document.source_epoch,
+            ));
             document.revision = revision;
             document.hover = None;
             document.semantic = None;
@@ -73,5 +74,79 @@ impl Documents {
         }
         worker.submit_all(jobs);
         Ok(())
+    }
+
+    /// The protocol thread is the sole writer of the open set. Validate the
+    /// producer before publishing either the project or any document output.
+    pub(super) fn finish(
+        &mut self,
+        job: &Job,
+        analysis: worker::Analysis,
+        connection: &Connection,
+        legend: Option<&semantic_tokens::Legend>,
+        snippets: bool,
+    ) -> Result<bool, String> {
+        if !self.current(job) || self.open[&job.uri].completion_ready {
+            return Ok(false);
+        }
+        if let Some(error) = analysis.semantic_error {
+            log(connection, format!("semantic tokens unavailable: {error}"))?;
+        }
+        if let Some(error) = analysis.completion_error {
+            log(connection, format!("completion unavailable: {error}"))?;
+        }
+        if let Some(error) = analysis.annotations_error {
+            log(
+                connection,
+                format!("semantic annotations unavailable: {error}"),
+            )?;
+        }
+        // A terminal failure still owes queued requests an empty response.
+        // Only a completed analysis can replace the shared symbol set.
+        let document = self.open.get_mut(&job.uri).unwrap();
+        document.tokens = Some(SemanticTokens::default());
+        document.completion_ready = true;
+        document.prepared_completion = None;
+        document.prepared_state = None;
+        if let Outcome::Diagnostics(mut diagnostics, status) = analysis.outcome {
+            // A provider can be revoked between computation and delivery.
+            // Even a mapping failure may carry inferred flow warnings.
+            let current = analysis
+                .semantic
+                .as_ref()
+                .is_none_or(|item| item.is_current());
+            if !current {
+                diagnostics.drain(analysis.flow_range);
+            }
+            if status != "fatal" {
+                if analysis
+                    .project_semantics
+                    .iter()
+                    .all(|item| item.is_current())
+                {
+                    self.semantic_project = analysis.project_semantics;
+                }
+                document.hover = analysis.hover;
+                document.completion = analysis.completion;
+                if current {
+                    document.semantic = analysis.semantic;
+                    document.inlay = analysis.inlay;
+                } else if let Some(completion) = &mut document.completion {
+                    completion.semantic_types = None;
+                }
+                if let (Some(snapshot), Some(legend)) = (analysis.semantic_tokens, legend) {
+                    document.tokens = Some(snapshot.full(legend));
+                }
+            }
+            publish(connection, job.uri.clone(), job.version, diagnostics)?;
+        }
+        let hierarchy_stamp = self.hierarchy_stamp();
+        let document = self.open.get_mut(&job.uri).unwrap();
+        document.finish_annotations(connection, &self.semantic_project, &hierarchy_stamp)?;
+        document.finish_token_requests(connection)?;
+        document.finish_completion_requests(connection, snippets)?;
+        document.finish_signature_requests(connection)?;
+        document.refresh_completion(connection, &job.uri, "final")?;
+        Ok(true)
     }
 }

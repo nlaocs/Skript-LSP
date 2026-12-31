@@ -258,3 +258,42 @@ fn local_rename_rechecks_versioned_edits_and_collisions() {
     assert_refused(&mut client, at);
     client.finish();
 }
+
+#[test]
+fn preparing_a_rename_does_not_authorize_a_later_broken_revision() {
+    let mut client = client(true);
+    let good = "on load:\n    set {_count} to 2\n    send \"%{_count}%\" to console\n";
+    let at = Position::new(1, 10);
+    client.open(37, good);
+    assert!(client.diagnostics(37).diagnostics.is_empty());
+    assert_eq!(
+        query(&mut client, "prepareRename", at)
+            .response_result
+            .unwrap()["placeholder"],
+        "count"
+    );
+    client.change(38, &good.replace("}%", "}"));
+    assert!(!client.diagnostics(38).diagnostics.is_empty());
+    assert!(query(&mut client, "rename", at).response_result.is_err());
+    assert_refused(&mut client, at);
+    for (version, reopen) in [(39, false), (39, true), (0, true)] {
+        if reopen {
+            client.open(version, good);
+        } else {
+            client.change(version, good);
+        }
+        assert!(client.diagnostics(version).diagnostics.is_empty());
+        let edit = query(&mut client, "rename", at).response_result.unwrap();
+        assert_eq!(
+            edit,
+            json!({"documentChanges":[{
+                "textDocument":{"uri":client.uri,"version":version},
+                "edits":[{"newText":"renamed","range":span(at,5)},
+                         {"newText":"renamed","range":span(Position::new(2,13),5)}]
+            }]})
+        );
+        client.close();
+        assert!(client.diagnostics(version).diagnostics.is_empty());
+    }
+    client.finish();
+}

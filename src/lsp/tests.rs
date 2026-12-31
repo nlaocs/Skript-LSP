@@ -174,6 +174,7 @@ impl Analyzer for TestAnalyzer {
         .then(|| semantic_tokens::Document::test_fixture(&job.source));
         Analysis {
             outcome,
+            flow_range: 0..0,
             hover,
             semantic: None,
             inlay: None,

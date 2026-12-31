@@ -7,7 +7,7 @@ use parser_wasm::{DocumentParseRequest, DocumentParserConfig, RuntimeProfile, ho
 use std::{path::Path, sync::{Arc, LazyLock}};
 use syntaxes::Catalog;
 
-fn catalog() -> Arc<Catalog> {
+pub(super) fn catalog() -> Arc<Catalog> {
     static CATALOG: LazyLock<Arc<Catalog>> = LazyLock::new(|| Arc::new(ssg::load(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("parser-wasm/tests/data/type-parser-versions/skript-2.15.4-storage-domain")
     ).unwrap().into_catalog()));

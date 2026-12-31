@@ -655,7 +655,8 @@ struct Documents {
     extended_symbol_kinds: bool,
     hierarchy_session: String,
     project_root: Option<PathBuf>,
-    project_epoch: u64,
+    // Each connection owns one fixed parser environment and one worker.
+    revisions: skript_analysis::Revisions,
     semantic_project: Vec<Arc<semantic::Document>>,
     hover_format: MarkupKind,
     open: HashMap<Uri, Document>,
@@ -677,7 +678,7 @@ impl Documents {
                     .as_nanos()
             ),
             project_root: None,
-            project_epoch: 0,
+            revisions: Default::default(),
             semantic_project: Vec::new(),
             hover_format: MarkupKind::PlainText,
             open: HashMap::new(),
@@ -701,11 +702,19 @@ impl Documents {
     fn current(&self, job: &Job) -> bool {
         job.project
             .as_ref()
-            .is_none_or(|snapshot| snapshot.epoch == self.project_epoch)
+            .is_none_or(|snapshot| snapshot.epoch == self.revisions.epoch())
             && self.open.get(&job.uri).is_some_and(|document| {
                 document.generation == job.generation
                     && document.revision == job.revision
                     && document.version == job.version
+                    && document.control.input.same_attempt(&job.control.input)
+                    && !job.control.token.is_cancelled()
+                    && self.revisions.is_current(
+                        &job.control.input,
+                        job.uri.as_str(),
+                        document.generation,
+                        document.source_epoch,
+                    )
             })
     }
     fn open(
@@ -719,7 +728,8 @@ impl Documents {
             return Err("didOpen received for an already open document".into());
         }
         let revision = self.id()?;
-        let control = Control::new();
+        let control =
+            Control::for_input(self.revisions.start(item.uri.as_str(), revision, revision));
         let source: Arc<str> = Arc::from(item.text);
         let focused = item.uri.clone();
         let job = Job {
@@ -794,7 +804,11 @@ impl Documents {
         let document = self.open.get_mut(&uri).unwrap();
         document.cancel_requests(connection, ErrorCode::ContentModified)?;
         document.control.cancel();
-        document.control = Control::new();
+        document.control = Control::for_input(self.revisions.start(
+            uri.as_str(),
+            document.generation,
+            revision,
+        ));
         document.revision = revision;
         document.source_epoch = revision;
         document.version = params.text_document.version;
@@ -936,40 +950,9 @@ fn serve(connection: Connection, factory: Factory) -> Result<(), String> {
                     Event::Finished(job, analysis, metrics) => {
                         if shutdown { continue; }
                         log(&connection, format!("skript-lsp timing {metrics}"))?;
-                        if documents.current(&job) {
-                            if let Some(error) = analysis.semantic_error {
-                                log(&connection, format!("semantic tokens unavailable: {error}"))?;
-                            }
-                            if let Some(error) = analysis.completion_error { log(&connection, format!("completion unavailable: {error}"))?; }
-                            if let Some(error) = analysis.annotations_error { log(&connection, format!("semantic annotations unavailable: {error}"))?; }
-                            documents.semantic_project = analysis.project_semantics;
-                            let hierarchy_stamp = documents.hierarchy_stamp();
-                            let document = documents.open.get_mut(&job.uri).unwrap();
-                            document.tokens = Some(SemanticTokens::default());
-                            document.completion_ready = true;
-                            document.prepared_completion = None;
-                            document.prepared_state = None;
-                            if !job.control.token.is_cancelled() {
-                                if let Outcome::Diagnostics(diagnostics, status) = analysis.outcome {
-                                    if status != "fatal" {
-                                        document.hover = analysis.hover;
-                                        document.semantic = analysis.semantic;
-                                        document.inlay = analysis.inlay;
-                                        document.completion = analysis.completion;
-                                        if let (Some(snapshot), Some(legend)) = (analysis.semantic_tokens, &semantic_legend) {
-                                            document.tokens = Some(snapshot.full(legend));
-                                        }
-                                    }
-                                    publish(&connection, job.uri.clone(), job.version, diagnostics)?;
-                                }
-                            }
-                            document.finish_annotations(&connection, &documents.semantic_project, &hierarchy_stamp)?;
-                            document.finish_token_requests(&connection)?;
-                            document.finish_completion_requests(&connection, completion_snippets)?;
-                            document.finish_signature_requests(&connection)?;
-                            document.refresh_completion(&connection, &job.uri, "final")?;
-                            if documents.project_epoch > last_refresh_epoch {
-                                last_refresh_epoch = documents.project_epoch;
+                        if documents.finish(&job, analysis, &connection, semantic_legend.as_ref(), completion_snippets)? {
+                            if documents.revisions.epoch() > last_refresh_epoch {
+                                last_refresh_epoch = documents.revisions.epoch();
                                 for (supported, method, prefix) in [(inlay_refresh, "workspace/inlayHint/refresh", "skript-inlay-refresh"), (semantic_refresh, "workspace/semanticTokens/refresh", "skript-semantic-refresh")] {
                                     if supported { send(&connection, lsp_server::Request::new(RequestId::from(format!("{prefix}:{}", job.revision)), method.into(), Value::Null))?; }
                                 }

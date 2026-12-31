@@ -20,7 +20,7 @@ impl Documents {
         connection: &Connection,
         snippets: bool,
     ) -> Result<bool, String> {
-        if !self.current(job) || job.control.token.is_cancelled() {
+        if !self.current(job) {
             return Ok(false);
         }
         let source = preparation.source;

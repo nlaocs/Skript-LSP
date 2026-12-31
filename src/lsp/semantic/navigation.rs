@@ -55,7 +55,7 @@ impl<'a> FunctionResolver<'a> {
 }
 
 impl Document {
-    fn name_edit_is_current(&self) -> bool {
+    pub(in crate::lsp) fn name_edit_is_current(&self) -> bool {
         self.name_edit_certificate
             .as_ref()
             .is_some_and(|proof| proof.is_current())

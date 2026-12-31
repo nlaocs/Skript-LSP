@@ -16,6 +16,7 @@ parser-wasm = { path = "parser-wasm" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 sha2 = "0.10.9"
+skript-analysis = { path = "skript-analysis" }
 skript-parser = { path = "skript-parser" }
 ssg = { path = "ssg" }
 syntax-pattern-parser = { path = "syntax-pattern-parser" }

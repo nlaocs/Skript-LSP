@@ -5,6 +5,17 @@ use lsp_types::{RenameParams, TextDocumentPositionParams};
 use std::collections::BTreeMap;
 
 impl Documents {
+    fn ready_for_edit(&self, uri: &Uri, document: &Document) -> bool {
+        document.completion_ready
+            && !document.control.token.is_cancelled()
+            && self.revisions.is_current(
+                &document.control.input,
+                uri.as_str(),
+                document.generation,
+                document.source_epoch,
+            )
+    }
+
     pub(super) fn rename_request(
         &mut self,
         worker: &Worker,
@@ -50,7 +61,7 @@ impl Documents {
             let semantic = document
                 .semantic
                 .as_ref()
-                .filter(|_| document.completion_ready)
+                .filter(|_| self.ready_for_edit(&target.text_document.uri, document))
                 .ok_or((
                     ErrorCode::ContentModified,
                     "Current document analysis is not complete".into(),
@@ -69,7 +80,9 @@ impl Documents {
                 .chain(project.iter().copied().filter(|d| d.uri != semantic.uri))
             {
                 if let Some(open) = self.open.get(&participant.uri) {
-                    if !open.completion_ready || !participant.source_matches(&open.source) {
+                    if !self.ready_for_edit(&participant.uri, open)
+                        || !participant.source_matches(&open.source)
+                    {
                         return Err((
                             ErrorCode::ContentModified,
                             "A project participant is still being analyzed".into(),
@@ -83,13 +96,16 @@ impl Documents {
             }
             // Repeat bounded discovery as well as guarded source reads. Watching
             // is optional; a newly added caller must invalidate the edit set.
-            if let Err(error) = project::verify_source_set(&snapshot, &expected) {
-                refresh = Some(target.text_document.uri.clone());
-                return Err((
-                    ErrorCode::ContentModified,
-                    format!("Cannot verify current project: {error}"),
-                ));
-            }
+            let mut verify_sources = || {
+                project::verify_source_set(&snapshot, &expected).map_err(|error| {
+                    refresh = Some(target.text_document.uri.clone());
+                    (
+                        ErrorCode::ContentModified,
+                        format!("Cannot verify current project: {error}"),
+                    )
+                })
+            };
+            verify_sources()?;
             let Some(plan) = semantic
                 .rename_plan(target.position, &project, new_name.as_deref())
                 .map_err(|e| (ErrorCode::RequestFailed, e))?
@@ -108,7 +124,7 @@ impl Documents {
             let mut changes = BTreeMap::<String, Vec<Value>>::new();
             for location in plan.edits {
                 let open = self.open.get(&location.uri).ok_or((ErrorCode::RequestFailed, "Open every affected document before renaming so each edit has a checked version".into()))?;
-                if !open.completion_ready {
+                if !self.ready_for_edit(&location.uri, open) {
                     return Err((
                         ErrorCode::ContentModified,
                         "An edit target is being analyzed".into(),
@@ -116,14 +132,35 @@ impl Documents {
                 }
                 changes.entry(location.uri.as_str().to_owned()).or_default().push(json!({"range":location.range,"newText":new_name.as_deref().unwrap_or(&plan.placeholder)}));
             }
-            if new_name.is_none() {
-                return Ok(json!({"range":plan.range,"placeholder":plan.placeholder}));
+            let response = if new_name.is_none() {
+                json!({"range":plan.range,"placeholder":plan.placeholder})
+            } else {
+                let changes = changes.into_iter().map(|(uri, edits)| {
+                    let key: Uri = uri.parse().expect("source URI already validated");
+                    json!({"textDocument":{"uri":uri,"version":self.open[&key].version},"edits":edits})
+                }).collect::<Vec<_>>();
+                json!({"documentChanges":changes})
+            };
+            // A closed file can change while the plan is being assembled,
+            // before its file watcher notification reaches this thread.
+            verify_sources()?;
+            // Worker-side provider certificates can expire while formatting
+            // the response. Recheck them even for a successful preparation.
+            for participant in std::iter::once(semantic.as_ref()).chain(project.iter().copied()) {
+                if !participant.is_current()
+                    || !participant.name_edit_is_current()
+                    || self
+                        .open
+                        .get(&participant.uri)
+                        .is_some_and(|open| !self.ready_for_edit(&participant.uri, open))
+                {
+                    return Err((
+                        ErrorCode::ContentModified,
+                        "Analysis expired during rename".into(),
+                    ));
+                }
             }
-            let changes = changes.into_iter().map(|(uri, edits)| {
-                let key: Uri = uri.parse().expect("source URI already validated");
-                json!({"textDocument":{"uri":uri,"version":self.open[&key].version},"edits":edits})
-            }).collect::<Vec<_>>();
-            Ok(json!({"documentChanges":changes}))
+            Ok(response)
         })();
         send(
             connection,
