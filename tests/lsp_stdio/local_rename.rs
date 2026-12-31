@@ -297,3 +297,31 @@ fn preparing_a_rename_does_not_authorize_a_later_broken_revision() {
     }
     client.finish();
 }
+
+#[test]
+fn versioned_names_stay_on_the_same_lines_across_line_endings() {
+    let mut client = client(true);
+    for (version, separator) in [(1, "\r"), (2, "\r\n"), (3, "\n")] {
+        let text = format!(
+            "on load:\n    set {{_n}} to 3{separator}    set {{_next}} to 4\r    send \"😀%{{_n}}%\" to console"
+        );
+        if version == 1 {
+            client.open(version, &text);
+        } else {
+            client.change(version, &text);
+        }
+        assert!(client.diagnostics(version).diagnostics.is_empty());
+        let start = Position::new(1, 10);
+        let read = Position::new(3, 15);
+        for at in [start, read] {
+            assert_eq!(
+                query(&mut client, "rename", at).response_result.unwrap(),
+                json!({"documentChanges":[{
+                    "textDocument":{"uri":client.uri,"version":version},
+                    "edits":[{"newText":"renamed","range":span(start,1)},{"newText":"renamed","range":span(read,1)}]
+                }]})
+            );
+        }
+    }
+    client.finish();
+}

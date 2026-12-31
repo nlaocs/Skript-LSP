@@ -1176,9 +1176,10 @@ mod tests {
             Position::new(0, 4)
         );
         assert_eq!(
-            index.position(source, "日本😀x\r".len()).unwrap(),
+            index.position(source, "日本😀x".len()).unwrap(),
             Position::new(0, 5)
         );
+        assert!(index.position(source, "日本😀x\r".len()).is_err());
         assert_eq!(
             index.position(source, "日本😀x\r\n".len()).unwrap(),
             Position::new(1, 0)

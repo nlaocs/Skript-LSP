@@ -722,10 +722,9 @@ impl Document {
                 .offset(&self.source, Position::new(position.line, 0))
                 .unwrap();
             let text = self.source[start..]
-                .split('\n')
+                .split(['\r', '\n'])
                 .next()
-                .unwrap()
-                .trim_end_matches('\r');
+                .unwrap();
             if !text.chars().all(char::is_whitespace) {
                 return Ok(empty());
             }

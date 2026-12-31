@@ -2,6 +2,7 @@
 mod diagnostics;
 mod environment;
 mod revision;
+pub mod source;
 
 pub use diagnostics::Diagnostic;
 pub use environment::{Acquisition, AcquisitionStatus, Environment};
