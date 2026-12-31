@@ -107,18 +107,41 @@ fn guest_writes_are_private_to_each_host() {
         result.map(|value| value.bytes)
     };
     write(&mut left);
-    for session in [&mut left, &mut right] {
+    for (side, session) in [("left", &mut left), ("right", &mut right)] {
         session
             .open(ID, 7, "on load:\n    send 1 to console\n")
             .unwrap();
         let pending = session.compute(ID).unwrap();
-        assert!(session.publish(pending).unwrap().diagnostics().is_empty());
+        let analysis = session.publish(pending).unwrap();
+        assert!(
+            analysis.accepted() && analysis.diagnostics().is_empty(),
+            "{side} initial parse: {:?}",
+            analysis.diagnostics()
+        );
+        let revision = session.native_revision;
+        let writes = analysis.parsed().state.writes;
+        let calls = analysis.syntax_calls().to_vec();
+        for _ in 0..3 {
+            let _ = analysis.suggestions_at(16, false).unwrap();
+            let _ = analysis.hover_at(18);
+            let _ = analysis.references_at(18, true);
+            let _ = analysis.definitions_at(18);
+        }
+        assert_eq!(session.native_revision, revision);
+        assert_eq!(analysis.parsed().state.writes, writes);
+        assert_eq!(analysis.syntax_calls(), calls);
+        assert!(session.is_current(&analysis));
     }
     assert_eq!(read(&mut left), Some(b"accepted".to_vec()));
     assert_eq!(read(&mut right), None);
     write(&mut right);
     let pending = right.compute(ID).unwrap();
-    assert!(right.publish(pending).is_some());
+    let result = right.publish(pending).unwrap();
+    assert!(
+        result.accepted() && result.diagnostics().is_empty(),
+        "right recompute: {:?}",
+        result.diagnostics()
+    );
     assert_eq!(read(&mut right), Some(b"accepted".to_vec()));
     left.close(ID).unwrap();
     assert_eq!(read(&mut left), None);
