@@ -110,8 +110,14 @@ struct ParserAnalyzer {
 }
 pub(super) fn parser_factory() -> Factory {
     Box::new(|config| {
-        let snapshot =
-            ssg::load_for_parsing(&config.snapshot_path).map_err(|error| error.to_string())?;
+        let snapshot = if let Some(status) = &config.capture {
+            let snapshot = ssg::load_capture(&config.snapshot_path)
+                .map_err(|error| format!("No usable capture: {error}. Run skgen and retry."))?;
+            let _ = status.set(super::capture::describe(&snapshot));
+            snapshot
+        } else {
+            ssg::load_for_parsing(&config.snapshot_path).map_err(|error| error.to_string())?
+        };
         let catalog = Arc::new(snapshot.into_catalog());
         let addon_data_sources = skript_analysis::capture_data(
             config

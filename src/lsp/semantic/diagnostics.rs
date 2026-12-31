@@ -151,7 +151,8 @@ impl Document {
                 let Some((classes, _)) = occurrence.ty.exclusion_types() else {
                     continue;
                 };
-                if classes.is_empty()
+                if !self.catalog.conversion_known()
+                    || classes.is_empty()
                     || classes.iter().any(|actual| {
                         actual == "java.lang.Object"
                             || self.catalog.class(actual).is_none()

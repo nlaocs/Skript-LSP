@@ -303,6 +303,19 @@ fn inferred_variable_mismatch_reports_proven_type_without_rejecting_skript() {
 }
 
 #[test]
+fn incomplete_conversion_evidence_cannot_exclude_a_local_type() {
+    let (mut document, ast, _, _) = simple("java.lang.String", &["location"]);
+    assert_eq!(diagnostics(&document, &ast).len(), 1);
+    let snapshot = ssg::load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("syntax-pattern-parser/tests/data/corpus/multi-addon-2.15.4"),
+    )
+    .unwrap();
+    document.catalog = Arc::new(snapshot.into_catalog().with_incomplete_conversions());
+    assert!(diagnostics(&document, &ast).is_empty());
+}
+
+#[test]
 fn inferred_variable_conversions_alternative_types_and_unknown_expectations_suppress() {
     for (class, codes) in [
         ("org.bukkit.entity.Player", vec!["location"]),

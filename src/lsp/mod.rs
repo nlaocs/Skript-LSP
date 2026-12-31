@@ -2,6 +2,7 @@
 
 mod annotations;
 mod call_hierarchy;
+mod capture;
 mod completion;
 mod diagnostics;
 mod hover;
@@ -34,7 +35,7 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, io, path::PathBuf, sync::Arc, thread, time::Instant};
 use worker::{Control, Event, Factory, Job, Outcome, Worker};
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct ProjectConfig {
     project_uri: String,
     project_root: PathBuf,
@@ -45,6 +46,7 @@ struct ProjectConfig {
     hierarchical_symbols: bool,
     extended_symbol_kinds: bool,
     snapshot_path: PathBuf,
+    capture: Option<Arc<std::sync::OnceLock<Value>>>,
     addon_paths: Vec<PathBuf>,
     addon_data_sources: Vec<AddonDataConfig>,
     hover_format: MarkupKind,
@@ -60,12 +62,14 @@ struct ProjectConfig {
 struct InitializationOptions {
     snapshot_path: PathBuf,
     #[serde(default)]
+    experimental_capture: bool,
+    #[serde(default)]
     addon_paths: Vec<PathBuf>,
     #[serde(default)]
     addon_data_sources: Vec<AddonDataConfig>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AddonDataConfig {
     path: PathBuf,
@@ -210,6 +214,7 @@ impl ProjectConfig {
             hierarchical_symbols,
             extended_symbol_kinds,
             snapshot_path: absolute(options.snapshot_path),
+            capture: options.experimental_capture.then(Default::default),
             addon_paths: options.addon_paths.into_iter().map(absolute).collect(),
             addon_data_sources: options.addon_data_sources.into_iter().map(|mut source| {
                 source.path = absolute(source.path); source
@@ -655,7 +660,7 @@ struct Documents {
     extended_symbol_kinds: bool,
     hierarchy_session: String,
     project_root: Option<PathBuf>,
-    // Each connection owns one fixed parser environment and one worker.
+    // Environment changes invalidate all outstanding attempts.
     revisions: skript_analysis::Revisions,
     semantic_project: Vec<Arc<semantic::Document>>,
     hover_format: MarkupKind,
@@ -891,6 +896,8 @@ fn serve(connection: Connection, factory: Factory) -> Result<(), String> {
     let extended_symbol_kinds = config.extended_symbol_kinds;
     let semantic_refresh = config.semantic_refresh;
     let mut last_refresh_epoch = 0;
+    let mut capture_config = config.capture.as_ref().map(|_| config.clone());
+    let mut capture_status = Value::Null;
     let mut worker = Worker::start(config, factory)?;
     let mut documents = Documents::new(signature_capabilities);
     documents.hover_format = hover_format;
@@ -913,6 +920,10 @@ fn serve(connection: Connection, factory: Factory) -> Result<(), String> {
                         documents.completion_index = index;
                         let mut capabilities = json!({"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"definitionProvider":true,"referencesProvider":true,"callHierarchyProvider":true,"documentSymbolProvider":true,"inlayHintProvider":{"resolveProvider":false},"completionProvider":{"resolveProvider":false,"triggerCharacters":["{","."]},"signatureHelpProvider":{"triggerCharacters":["(",","," "],"retriggerCharacters":[")"]}});
                         if completion_refresh { capabilities["experimental"] = json!({"skriptCompletionRefresh":true}); }
+                        if let Some(config) = &capture_config {
+                            capabilities["experimental"]["skriptReloadCapture"]=json!(true);
+                            capture_status = capture::status(config)?;
+                        }
                         if rename_document_changes { capabilities["renameProvider"] = json!({"prepareProvider":true}); }
                         if let Some(legend) = &semantic_legend {
                             capabilities["semanticTokensProvider"] = json!({"legend":legend.wire(),"full":true});
@@ -921,6 +932,9 @@ fn serve(connection: Connection, factory: Factory) -> Result<(), String> {
                             "capabilities":capabilities,
                             "serverInfo":{"name":"skript-lsp","version":env!("CARGO_PKG_VERSION")}
                         })))?;
+                        if capture_config.is_some() {
+                            capture::notify(&connection, &capture_status)?;
+                        }
                         log(&connection, format!("skript-lsp startup {{\"startupMs\":{startup_ms}}}"))?;
                     }
                     Event::Ready(Err(error), _) => {
@@ -984,6 +998,13 @@ fn serve(connection: Connection, factory: Factory) -> Result<(), String> {
                                 documents.cancel_all();
                                 worker.stop();
                                 send(&connection, Response::new_ok(request.id, Value::Null))?;
+                            } else if initialized && !shutdown && let Some(config)=capture_config.as_mut()
+                                && matches!(request.method.as_str(),"skript/captureStatus"|"skript/reloadCapture") {
+                                if request.method=="skript/reloadCapture" {
+                                    capture_status=capture::reload(config,&mut worker,&mut documents,&connection,&capture_status)?;
+                                    capture::notify(&connection,&capture_status)?;
+                                }
+                                send(&connection,Response::new_ok(request.id,&capture_status))?;
                             } else if request.method == "textDocument/semanticTokens/full" && semantic_legend.is_some() && initialize_id.is_none() && initialized && !shutdown {
                                 match serde_json::from_value::<SemanticTokensParams>(request.params) {
                                     Ok(params) => {
