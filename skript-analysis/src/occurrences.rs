@@ -77,6 +77,11 @@ pub struct Binding {
 }
 
 #[derive(Debug)]
+pub struct ParameterType {
+    pub class_name: String,
+    pub single: bool,
+}
+#[derive(Debug)]
 pub struct Occurrence {
     pub id: OccurrenceId,
     pub scope: OccurrenceId,
@@ -89,6 +94,7 @@ pub struct Occurrence {
     pub exact: Option<TextRange>,
     /// Parameters are supplied by their enclosing header's provider.
     pub selection: Option<Selection>,
+    pub parameter: Option<ParameterType>,
     pub binding: Option<Binding>,
     node: Option<usize>,
 }
@@ -259,6 +265,7 @@ impl Index {
                 span,
                 exact,
                 selection: Some(selection),
+                parameter: None,
                 binding: None,
                 node: Some(positions[&key]),
             });

@@ -98,7 +98,7 @@ impl Index {
                 );
             }
             if let Some(parameters) = parameters(result, header, witnesses) {
-                for (i, (name, span)) in parameters.into_iter().enumerate() {
+                for (i, (name, span, parameter)) in parameters.into_iter().enumerate() {
                     let exact = span.origins[0].original_range;
                     let id = OccurrenceId(self.generation, self.items.len());
                     self.items[root.1].children.push(id);
@@ -111,6 +111,7 @@ impl Index {
                         span: Some(span),
                         exact: Some(exact),
                         selection: None,
+                        parameter: Some(parameter),
                         binding: None,
                         node: None,
                     });
@@ -301,7 +302,7 @@ fn parameters(
     result: &DocumentParseResult,
     node: &AstNode,
     witnesses: &SemanticWitnesses<'_>,
-) -> Option<Vec<(String, MappedSpan)>> {
+) -> Option<Vec<(String, MappedSpan, ParameterType)>> {
     let data = parameter_bindings(std::iter::once((
         PARAMETERS,
         contract(node, PARAMETERS, witnesses)?,
@@ -335,7 +336,14 @@ fn parameters(
         if !matches!(span.origins.as_slice(),[o] if o.kind==OriginKind::Exact) {
             return None;
         }
-        accepted.push((name.clone(), span));
+        accepted.push((
+            name.clone(),
+            span,
+            ParameterType {
+                class_name: parameter.class_name,
+                single: parameter.single,
+            },
+        ));
     }
     Some(accepted)
 }

@@ -178,46 +178,18 @@ impl Document {
 
     pub fn at(&self, position: Position) -> Option<Hover> {
         let offset = self.lines.offset(&self.source, position)?;
-        if self.source.get(offset..)?.chars().next()?.is_whitespace()
-            || self
-                .blocked
+        let candidates = self.targets.iter().flat_map(|target| {
+            target
+                .origins
                 .iter()
-                .any(|range| contains(*range, offset) || range.is_empty() && range.start == offset)
-        {
-            return None;
-        }
-        let mut selected: Option<(&Target, TextRange)> = None;
-        let mut ambiguous = false;
-        for target in &self.targets {
-            for range in &target.origins {
-                if !contains(*range, offset) {
-                    continue;
-                }
-                let rank = (range.end - range.start, std::cmp::Reverse(target.depth));
-                match selected {
-                    None => {
-                        selected = Some((target, *range));
-                        ambiguous = false;
-                    }
-                    Some((previous, previous_range)) => {
-                        let previous_rank = (
-                            previous_range.end - previous_range.start,
-                            std::cmp::Reverse(previous.depth),
-                        );
-                        if rank < previous_rank {
-                            selected = Some((target, *range));
-                            ambiguous = false;
-                        } else if rank == previous_rank && target.id != previous.id {
-                            ambiguous = true;
-                        }
-                    }
-                }
-            }
-        }
-        if ambiguous {
-            return None;
-        }
-        let (target, range) = selected?;
+                .map(move |&range| (&target.id, target.depth, range, target))
+        });
+        let (target, range) = skript_analysis::navigation::hover_target(
+            &self.source,
+            offset,
+            &self.blocked,
+            candidates,
+        )?;
         Some(Hover {
             contents: HoverContents::Markup(MarkupContent {
                 kind: self.format.clone(),
@@ -528,10 +500,6 @@ pub(super) fn same_kind(catalog: syntaxes::SyntaxKind, ast: parser_wasm::host::S
             | (Catalog::Section, Ast::Section)
             | (Catalog::Structure, Ast::Structure)
     )
-}
-
-fn contains(range: TextRange, offset: usize) -> bool {
-    range.start <= offset && offset < range.end
 }
 
 fn origins(span: &MappedSpan) -> Result<Vec<TextRange>, String> {

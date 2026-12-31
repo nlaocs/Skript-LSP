@@ -3,11 +3,12 @@ pub mod completion;
 pub mod diagnostics;
 mod environment;
 pub mod evidence;
+pub mod navigation;
 mod occurrences;
 mod revision;
 pub use occurrences::{
-    Access, Binding, ChildRole, Completion, Occurrence, OccurrenceId, Selection, Symbol, SymbolId,
-    SymbolKind, ValueEvidence,
+    Access, Binding, ChildRole, Completion, Occurrence, OccurrenceId, ParameterType, Selection,
+    Symbol, SymbolId, SymbolKind, ValueEvidence,
 };
 pub mod source;
 
