@@ -31,6 +31,120 @@ fn current_parser_copy() -> tempfile::TempDir {
     directory
 }
 
+fn selected_capture(rows: serde_json::Value) -> tempfile::TempDir {
+    capture_with_rules(rows, "complete", |_| {})
+}
+
+fn capture_with_rules(
+    mut rows: serde_json::Value,
+    coverage: &str,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> tempfile::TempDir {
+    use serde_json::{Value, json};
+    let root = tempfile::tempdir().unwrap();
+    let id = "00000000-0000-4000-8000-000000000001";
+    let dir = root.path().join(id);
+    fs::create_dir(&dir).unwrap();
+    for file in ssg::ALL_FILES {
+        fs::copy(current_parser_fixture().join(file), dir.join(file)).unwrap();
+    }
+    rows["scope"] = json!("direct");
+    rows["method"] = json!("org.skriptlang.skript.lang.converter.Converters.getConverterInfos");
+    rows["chains"] = json!([]);
+    fs::write(dir.join("Converters.json"), rows.to_string()).unwrap();
+    let read =
+        |file| -> Value { serde_json::from_slice(&fs::read(dir.join(file)).unwrap()).unwrap() };
+    let mut plurals = read("PluralRules.json");
+    edit(&mut plurals["rules"]);
+    fs::write(dir.join("PluralRules.json"), plurals.to_string()).unwrap();
+    refresh_manifest(&dir);
+    let first = &plurals["rules"][0];
+    let manifest = json!({
+        "schemaVersion": 8, "base": read("Manifest.json"),
+        "evidence": {
+            "converterCoverage":"pending", "converterHistory":[],
+            "pluralCoverage":coverage, "pluralHistory":[{
+                "singular":first["singular"], "plural":first["plural"],
+                "registrationOrder":0, "addon":first["addon"]
+            }]
+        }
+    })
+    .to_string();
+    let hash = hex_digest(Sha256::digest(manifest.as_bytes()));
+    fs::write(dir.join("Manifest.json"), manifest).unwrap();
+    fs::write(root.path().join(".writer"), []).unwrap();
+    fs::write(root.path().join("CURRENT"), format!("{id} {hash}")).unwrap();
+    root
+}
+
+#[test]
+fn whole_word_registration_is_distinct_from_an_identically_spelled_suffix() {
+    use serde_json::json;
+    let empty = json!({"state":"complete","rows":[],"missing":[]});
+    let root = capture_with_rules(empty, "partial", |rules| {
+        for row in &mut rules.as_array_mut().unwrap()[1..] {
+            row["origin"] = json!("unknown");
+            row["addon"] = json!({"name":"unknown","version":"unknown"});
+        }
+        rules[0]["singular"] = rules[1]["singular"].clone();
+        rules[0]["plural"] = rules[1]["plural"].clone();
+        assert_eq!(rules[0]["completeWord"], true);
+        assert_eq!(rules[1]["completeWord"], false);
+    });
+    let snapshot = ssg::load_capture(root.path()).unwrap();
+    let rules = snapshot.catalog().plural_rules().rules();
+    assert_eq!(
+        snapshot.evidence().unwrap().unknown_origins,
+        rules.len() - 1
+    );
+}
+
+#[test]
+fn only_a_successful_empty_read_proves_absence() {
+    use serde_json::json;
+    let empty = selected_capture(json!({"state":"complete","rows":[],"missing":[]}));
+    let known = ssg::load_capture(empty.path()).unwrap();
+    assert!(known.catalog().conversion_known());
+    assert!(known.catalog().converters().is_empty());
+    assert!(ssg::load(empty.path()).is_err());
+    assert!(ssg::load_for_parsing(known.directory()).is_err());
+    let failure = selected_capture(json!({"state":"failed","reason":"read-error","missing":[]}));
+    let failed = ssg::load_capture(failure.path()).unwrap();
+    assert!(!failed.catalog().conversion_known());
+    assert!(failed.evidence().unwrap().converters.rows.is_none());
+    assert_ne!(known.manifest().snapshot_id, failed.manifest().snapshot_id);
+    let legacy = current_parser_copy();
+    fs::write(legacy.path().join("Converters.json"), "[]").unwrap();
+    refresh_manifest(legacy.path());
+    let old = ssg::load_for_parsing(legacy.path()).unwrap();
+    assert!(!old.catalog().conversion_known());
+    assert!(old.evidence().is_none());
+}
+
+#[test]
+fn gaps_retain_observations_without_claiming_dispatch_order() {
+    use serde_json::json;
+    let mut table = json!({"state":"partial","reason":"row-unreadable","missing":[0],
+        "rows":[{"apiIndex":1,"from":"java.lang.String","to":"java.lang.Integer",
+                 "flags":0,"implementation":"Example"}]});
+    let root = selected_capture(table.clone());
+    let partial = ssg::load_capture(root.path()).unwrap();
+    assert!(!partial.catalog().conversion_known());
+    assert!(partial.catalog().converters().is_empty());
+    let observed = &partial.evidence().unwrap().converters;
+    assert_eq!(observed.rows.as_ref().unwrap()[0].flags, Some(0));
+    assert_eq!(observed.missing, vec![0]);
+    table["missing"] = json!([1]);
+    assert!(ssg::load_capture(selected_capture(table).path()).is_err());
+    fs::copy(root.path().join("CURRENT"), root.path().join("FAILED")).unwrap();
+    let kept = ssg::load_capture(root.path()).unwrap();
+    assert_eq!(kept.manifest().snapshot_id, partial.manifest().snapshot_id);
+    assert!(kept.evidence().unwrap().update_failed);
+    fs::write(kept.directory().join("Converters.json"), "[]").unwrap();
+    assert!(ssg::load_capture(root.path()).is_err());
+    assert_eq!(observed.missing.len(), 1);
+}
+
 fn edit_current_types(directory: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
     let path = directory.join("Types.json");
     let mut types =

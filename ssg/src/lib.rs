@@ -6,6 +6,8 @@
 //! format itself can use [`raw`], while parser and LSP code should use the
 //! normalized [`syntaxes::Catalog`] returned by [`Snapshot::catalog`].
 
+mod capture;
+pub use capture::{CaptureEvidence, DirectRow, DirectTable, Override, Registration, load_capture};
 mod convert;
 mod digest;
 mod error;

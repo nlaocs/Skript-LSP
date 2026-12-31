@@ -25,6 +25,8 @@ pub enum PluralRuleOrigin {
     BuiltIn,
     /// Rule registered at runtime by an addon.
     Override,
+    /// The effective rule was read without unique evidence of its owner.
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -189,6 +191,18 @@ impl TryFrom<RawPluralRules> for PluralRules {
     type Error = PluralRulesError;
 
     fn try_from(raw: RawPluralRules) -> Result<Self, Self::Error> {
+        Self::validate(raw, false)
+    }
+}
+
+impl PluralRules {
+    /// Validates effective rules whose registration history may contain gaps.
+    /// The caller must also verify the separate registration evidence.
+    pub fn from_capture_json(json: &str) -> Result<Self, serde_json::Error> {
+        Self::validate(serde_json::from_str(json)?, true).map_err(serde::de::Error::custom)
+    }
+
+    fn validate(raw: RawPluralRules, capture: bool) -> Result<Self, PluralRulesError> {
         if raw.algorithm == PluralAlgorithm::Unresolved {
             return Err(PluralRulesError::UnresolvedAlgorithm);
         }
@@ -245,6 +259,17 @@ impl TryFrom<RawPluralRules> for PluralRules {
                         },
                     )?);
                 }
+                PluralRuleOrigin::Unknown => {
+                    if !capture
+                        || rule.addon.name != "unknown"
+                        || rule.addon.version != "unknown"
+                        || rule.override_registration_order.is_some()
+                    {
+                        return Err(PluralRulesError::InvalidAddon {
+                            rule_order: rule.rule_order,
+                        });
+                    }
+                }
                 PluralRuleOrigin::BuiltIn => {
                     built_in_reached = true;
                     if rule.override_registration_order.is_some() {
@@ -258,7 +283,7 @@ impl TryFrom<RawPluralRules> for PluralRules {
 
         override_orders.sort_unstable();
         for (expected, actual) in override_orders.into_iter().enumerate() {
-            if expected != actual {
+            if !capture && expected != actual {
                 return Err(PluralRulesError::InvalidOverrideRegistrationOrder {
                     expected,
                     actual,
@@ -267,7 +292,7 @@ impl TryFrom<RawPluralRules> for PluralRules {
         }
 
         let fallback = raw.rules.last().expect("rules were checked as non-empty");
-        if fallback.origin != PluralRuleOrigin::BuiltIn
+        if fallback.origin == PluralRuleOrigin::Override
             || !fallback.singular.is_empty()
             || fallback.complete_word == Some(true)
         {

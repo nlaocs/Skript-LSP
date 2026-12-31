@@ -268,6 +268,7 @@ pub struct Catalog {
     parts: CatalogParts,
     index: CatalogIndex,
     source: Option<Arc<CatalogSource>>,
+    conversion_known: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -380,6 +381,17 @@ fn index_type_literal(
 }
 
 impl Catalog {
+    /// Whether the direct converter table can support a negative answer.
+    pub fn conversion_known(&self) -> bool {
+        self.conversion_known
+    }
+
+    /// A caller may weaken coverage, never upgrade a gap to a complete read.
+    pub fn with_incomplete_conversions(mut self) -> Self {
+        self.conversion_known = false;
+        self
+    }
+
     /// Builds all deterministic indexes from validated normalized parts.
     pub fn new(parts: CatalogParts) -> Self {
         let mut index = CatalogIndex::default();
@@ -571,6 +583,7 @@ impl Catalog {
             parts,
             index,
             source: None,
+            conversion_known: true,
         }
     }
 

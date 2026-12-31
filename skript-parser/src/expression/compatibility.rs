@@ -73,8 +73,9 @@ pub fn expression_types_are_incompatible(
     {
         return false;
     }
-    !actual
-        .iter()
-        .any(|class| expression_return_type_matches(catalog, Some(class), expected))
+    catalog.conversion_known()
+        && !actual
+            .iter()
+            .any(|class| expression_return_type_matches(catalog, Some(class), expected))
         || !expression_multiplicity_matches(multiplicity, expected)
 }

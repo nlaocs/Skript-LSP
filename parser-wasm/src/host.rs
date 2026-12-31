@@ -1870,11 +1870,15 @@ impl wit_catalog_data::Host for StoreData {
         target_class: String,
     ) -> Result<wit_catalog_data::TypeRelation, wit_catalog_data::CatalogError> {
         let catalog = self.catalog()?;
+        let known_match = catalog.can_convert(&source_class, &target_class);
+        if !known_match && !catalog.conversion_known() {
+            return Ok(wit_catalog_data::TypeRelation::Unknown);
+        }
         Ok(catalog_type_relation(
             catalog,
             &source_class,
             &target_class,
-            catalog.can_convert(&source_class, &target_class),
+            known_match,
         ))
     }
 
@@ -2529,6 +2533,11 @@ fn resolve_comparator_contract(
         return default_equals();
     }
 
+    // The remaining branches may select different comparators depending
+    // on direct conversions. Preserve conversion-independent matches above.
+    if !catalog.conversion_known() {
+        return unresolved();
+    }
     let unrelated = catalog
         .common_assignable_class(first_class, second_class)
         .is_some_and(|class| class.as_str() == "java.lang.Object");
@@ -3545,6 +3554,8 @@ fn type_selector_match(
                 SelectorMatch::Match
             } else if catalog.class(actual).is_none()
                 || catalog.class(&expected.class_name).is_none()
+                || (matches!(expected.relation, SelectorTypeRelation::Convertible)
+                    && !catalog.conversion_known())
             {
                 SelectorMatch::Unknown
             } else {

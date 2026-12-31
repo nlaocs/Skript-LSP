@@ -210,9 +210,15 @@ pub struct Snapshot {
     directory: PathBuf,
     manifest: raw::Manifest,
     catalog: Catalog,
+    evidence: Option<crate::CaptureEvidence>,
 }
 
 impl Snapshot {
+    /// Registration and API observations, available only with the capture reader.
+    pub fn evidence(&self) -> Option<&crate::CaptureEvidence> {
+        self.evidence.as_ref()
+    }
+
     /// Directory from which the verified snapshot was read.
     pub fn directory(&self) -> &Path {
         &self.directory
@@ -263,17 +269,33 @@ impl Snapshot {
 /// Returns [`SnapshotError`] with file and JSON-path context for I/O, format,
 /// integrity, semantic validation, or pattern failures.
 pub fn load(directory: impl AsRef<Path>) -> Result<Snapshot, SnapshotError> {
-    load_impl(directory.as_ref(), false)
+    load_impl(directory.as_ref(), false, None)
 }
 
 /// Loads a current snapshot for CoreLibrary parsing, rejecting obsolete schemas
 /// and missing metadata before normalizing the verified JSON or creating a host.
 /// Optional metadata remains optional; present empty collections are accepted.
 pub fn load_for_parsing(directory: impl AsRef<Path>) -> Result<Snapshot, SnapshotError> {
-    load_impl(directory.as_ref(), true)
+    load_impl(directory.as_ref(), true, None)
 }
 
-fn load_impl(directory: &Path, for_parsing: bool) -> Result<Snapshot, SnapshotError> {
+pub(crate) fn load_impl(
+    directory: &Path,
+    for_parsing: bool,
+    selection: Option<(&str, bool)>,
+) -> Result<Snapshot, SnapshotError> {
+    if selection.is_none() && directory.join("CURRENT").exists() {
+        return Err(SnapshotError::validation(
+            "CURRENT",
+            "use load_capture for selected generations",
+        ));
+    }
+    if selection.is_some() && directory.join(MANIFEST_FILE).is_symlink() {
+        return Err(SnapshotError::validation(
+            MANIFEST_FILE,
+            "manifest link outside generation",
+        ));
+    }
     let manifest_text = read_file(directory, MANIFEST_FILE)?;
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -288,14 +310,32 @@ fn load_impl(directory: &Path, for_parsing: bool) -> Result<Snapshot, SnapshotEr
     } else {
         MIN_SCHEMA_VERSION
     };
-    if !(minimum..=SCHEMA_VERSION).contains(&schema.schema_version) {
+    if selection.is_none() && !(minimum..=SCHEMA_VERSION).contains(&schema.schema_version) {
         return Err(SnapshotError::UnsupportedSchema {
             minimum,
             maximum: SCHEMA_VERSION,
             actual: schema.schema_version,
         });
     }
-    let manifest: raw::Manifest = parse_json(MANIFEST_FILE, &manifest_text)?;
+    let (mut manifest, monitoring) = if let Some((hash, failed)) = selection {
+        use sha2::{Digest, Sha256};
+        if format!("{:x}", Sha256::digest(manifest_text.as_bytes())) != hash {
+            return Err(SnapshotError::validation(
+                "CURRENT",
+                "manifest hash mismatch",
+            ));
+        }
+        let envelope: crate::capture::Envelope = parse_json(MANIFEST_FILE, &manifest_text)?;
+        if envelope.schema_version != 8 || envelope.base.schema_version != SCHEMA_VERSION {
+            return Err(SnapshotError::validation(
+                "Manifest.json",
+                "unsupported capture format",
+            ));
+        }
+        (envelope.base, Some((envelope.evidence, failed)))
+    } else {
+        (parse_json(MANIFEST_FILE, &manifest_text)?, None)
+    };
     let data_files = data_files_for_schema(manifest.schema_version)
         .expect("schema range was checked immediately above");
     let all_files = all_files_for_schema(manifest.schema_version)
@@ -304,6 +344,9 @@ fn load_impl(directory: &Path, for_parsing: bool) -> Result<Snapshot, SnapshotEr
 
     let mut serialized = BTreeMap::new();
     for file in data_files.iter().copied() {
+        if selection.is_some() && directory.join(file).is_symlink() {
+            return Err(SnapshotError::validation(file, "link outside generation"));
+        }
         serialized.insert(file, read_file(directory, file)?);
     }
 
@@ -323,6 +366,9 @@ fn load_impl(directory: &Path, for_parsing: bool) -> Result<Snapshot, SnapshotEr
         });
     }
 
+    let observed: Option<crate::DirectTable> = selection
+        .map(|_| parse(&serialized, "Converters.json"))
+        .transpose()?;
     let raw_snapshot = raw::Snapshot {
         aliases: parse(&serialized, "Aliases.json")?,
         block_data: if manifest.schema_version >= 7 {
@@ -333,7 +379,10 @@ fn load_impl(directory: &Path, for_parsing: bool) -> Result<Snapshot, SnapshotEr
         classes: parse(&serialized, "ClassHierarchy.json")?,
         comparators: parse(&serialized, "Comparators.json")?,
         conditions: parse(&serialized, "Conditions.json")?,
-        converters: parse(&serialized, "Converters.json")?,
+        converters: match &observed {
+            Some(table) => table.validate()?,
+            None => parse(&serialized, "Converters.json")?,
+        },
         differences: parse(&serialized, "Differences.json")?,
         effects: parse(&serialized, "Effects.json")?,
         event_values: parse(&serialized, "EventValues.json")?,
@@ -358,9 +407,21 @@ fn load_impl(directory: &Path, for_parsing: bool) -> Result<Snapshot, SnapshotEr
     if for_parsing {
         validate::parser_metadata(&raw_snapshot)?;
     }
-    let plural_rules =
-        syntax_pattern_parser::syntax::PluralRules::from_json(&serialized["PluralRules.json"])
-            .map_err(|error| SnapshotError::validation("PluralRules.json", error.to_string()))?;
+    let evidence = match (monitoring, observed, selection) {
+        (Some((monitor, failed)), Some(table), Some((hash, _))) => {
+            manifest.schema_version = 8;
+            manifest.snapshot_id = hash.into();
+            Some(monitor.validate(table, &raw_snapshot.plural_rules, &manifest, failed)?)
+        }
+        _ => None,
+    };
+    let rules_json = &serialized["PluralRules.json"];
+    let plural_rules = if evidence.is_some() {
+        syntax_pattern_parser::syntax::PluralRules::from_capture_json(rules_json)
+    } else {
+        syntax_pattern_parser::syntax::PluralRules::from_json(rules_json)
+    }
+    .map_err(|error| SnapshotError::validation("PluralRules.json", error.to_string()))?;
     let source_documents = std::iter::once((MANIFEST_FILE.to_owned(), manifest_text.into_bytes()))
         .chain(
             serialized
@@ -417,12 +478,31 @@ fn load_impl(directory: &Path, for_parsing: bool) -> Result<Snapshot, SnapshotEr
         },
     });
     // Both views were built from the same validated `serialized` document set above.
-    let catalog = convert::catalog(raw_snapshot, plural_rules)?.with_unchecked_source(source);
+    let conversion_known = evidence
+        .as_ref()
+        .map_or(!raw_snapshot.converters.is_empty(), |e| {
+            e.converters.state == "complete"
+        });
+    let mut catalog = convert::catalog(raw_snapshot, plural_rules)?.with_unchecked_source(source);
+    if let Some(rows) = evidence.as_ref().and_then(|e| e.converters.rows.as_ref()) {
+        for row in rows {
+            if catalog.class(&row.from).is_none() || catalog.class(&row.to).is_none() {
+                return Err(SnapshotError::validation(
+                    "Converters.json",
+                    "missing endpoint",
+                ));
+            }
+        }
+    }
+    if !conversion_known {
+        catalog = catalog.with_incomplete_conversions();
+    }
 
     Ok(Snapshot {
         directory: directory.to_owned(),
         manifest,
         catalog,
+        evidence,
     })
 }
 
@@ -461,14 +541,22 @@ fn parse<T: DeserializeOwned>(
 
 fn parse_json<T: DeserializeOwned>(file: &'static str, text: &str) -> Result<T, SnapshotError> {
     let mut deserializer = serde_json::Deserializer::from_str(text);
-    serde_path_to_error::deserialize(&mut deserializer).map_err(|error| SnapshotError::Json {
+    let value = serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
+        SnapshotError::Json {
+            file,
+            path: error.path().to_string(),
+            source: error.into_inner(),
+        }
+    })?;
+    deserializer.end().map_err(|source| SnapshotError::Json {
         file,
-        path: error.path().to_string(),
-        source: error.into_inner(),
-    })
+        path: String::new(),
+        source,
+    })?;
+    Ok(value)
 }
 
-fn read_file(directory: &Path, file: &'static str) -> Result<String, SnapshotError> {
+pub(crate) fn read_file(directory: &Path, file: &'static str) -> Result<String, SnapshotError> {
     let path: PathBuf = directory.join(file);
     fs::read_to_string(&path).map_err(|source| {
         if source.kind() == std::io::ErrorKind::NotFound {

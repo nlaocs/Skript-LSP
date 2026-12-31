@@ -71,6 +71,27 @@ pub struct Environment {
     pub snapshot_id: String,
     pub content_digest: String,
     pub acquisitions: Vec<Acquisition>,
+    /// Exact observations remain available even when a caller supplies
+    /// conflicting evidence and the effective acquisition is weakened.
+    pub capture: Option<Arc<ssg::CaptureEvidence>>,
+}
+
+/// Prefer on-disk evidence. A contradictory report can prevent a negative
+/// conclusion, but cannot supply missing rows or broaden the observed scope.
+fn record_acquisition(entries: &mut Vec<Acquisition>, mut observed: Acquisition) -> bool {
+    let mut conflict = false;
+    entries.retain(|entry| {
+        if entry.operation != observed.operation || entry.scope != observed.scope {
+            return true;
+        }
+        conflict |= entry.status != observed.status;
+        false
+    });
+    if conflict && let AcquisitionStatus::Complete(count) = observed.status {
+        observed.status = AcquisitionStatus::Partial(count);
+    }
+    entries.push(observed);
+    conflict
 }
 
 impl Environment {
@@ -81,7 +102,41 @@ impl Environment {
         acquisitions: Vec<Acquisition>,
         data: Vec<Dataset>,
     ) -> Result<Loaded, crate::Error> {
+        let mut acquisitions = acquisitions;
         let manifest = snapshot.manifest();
+        let mut weaken = false;
+        if let Some(info) = snapshot.evidence() {
+            let table = &info.converters;
+            let count = table.rows.as_ref().map_or(0, Vec::len);
+            weaken = record_acquisition(
+                &mut acquisitions,
+                Acquisition {
+                    origin: table.method.clone(),
+                    operation: "converters".into(),
+                    scope: table.scope.clone(),
+                    status: match table.state.as_str() {
+                        "complete" => AcquisitionStatus::Complete(count),
+                        "partial" => AcquisitionStatus::Partial(count),
+                        "failed" => AcquisitionStatus::Failed,
+                        _ => AcquisitionStatus::Unknown,
+                    },
+                },
+            );
+            let known = snapshot.catalog().plural_rules().rules().len() - info.unknown_origins;
+            record_acquisition(
+                &mut acquisitions,
+                Acquisition {
+                    origin: info.plural_coverage.clone(),
+                    operation: "plural-origins".into(),
+                    scope: "effective".into(),
+                    status: if info.unknown_origins != 0 {
+                        AcquisitionStatus::Partial(known)
+                    } else {
+                        AcquisitionStatus::Complete(known)
+                    },
+                },
+            );
+        }
         let environment = Self {
             core: Sha256::digest(core).into(),
             guests: guests
@@ -92,12 +147,18 @@ impl Environment {
             schema: manifest.schema_version,
             snapshot_id: manifest.snapshot_id.clone(),
             content_digest: manifest.content_digest.clone(),
+            capture: snapshot.evidence().cloned().map(Arc::new),
             acquisitions,
         };
         // Persistent guest namespaces must never address another session's
         // database, even if both callers supply exactly the same project URI.
         let directory = tempfile::tempdir()?;
-        let catalog = Arc::new(snapshot.into_catalog());
+        let catalog = snapshot.into_catalog();
+        let catalog = Arc::new(if weaken {
+            catalog.with_incomplete_conversions()
+        } else {
+            catalog
+        });
         let mut host = ParserHost::new(
             core,
             HostConfig {

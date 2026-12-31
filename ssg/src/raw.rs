@@ -118,7 +118,7 @@ pub struct AliasCapabilities {
     pub collected: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct Addon {
     pub name: String,
     pub version: String,
@@ -723,6 +723,7 @@ pub struct PluralRule {
 pub enum PluralRuleOrigin {
     BuiltIn,
     Override,
+    Unknown,
 }
 
 #[derive(Debug, Clone)]
