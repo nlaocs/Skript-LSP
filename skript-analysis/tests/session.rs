@@ -665,3 +665,77 @@ fn header_completion_keeps_the_colon_before_a_comment() {
         comment.locals.is_empty() && comment.members.items.is_empty() && comment.syntax.is_empty()
     );
 }
+
+#[test]
+fn navigation_and_rename_use_the_same_bound_sites() {
+    let mut session = session();
+    let text = "function sample(other: number) :: number:\r    set {_copy} to {_other}\r    return {_copy}\r";
+    session.open(MAIN, 1, text).unwrap();
+    let a = analyze(&mut session);
+    let decl = text.find("other").unwrap();
+    let use_site = text.rfind("other").unwrap();
+    assert!(a.hover_at(decl).unwrap().parameter.as_ref().unwrap().single);
+    assert_eq!(a.definitions_at(use_site)[0].start, decl);
+    assert!(a.rename_targets(use_site, None).is_none());
+    let target = text.rfind("copy").unwrap();
+    assert_eq!(a.references_at(target, true).len(), 2);
+    assert_eq!(a.references_at(target, false).len(), 1);
+    let plan = session.propose_rename(&a, target, Some("result")).unwrap();
+    assert_eq!(session.resolve(plan).unwrap().edits.len(), 2);
+    assert!(session.propose_rename(&a, target, Some("other")).is_none());
+    let old = session.propose_rename(&a, target, None).unwrap();
+    session.update(MAIN, 1, text).unwrap();
+    assert!(a.rename_targets(target, None).is_none());
+    assert!(session.resolve(old).is_none());
+    for bad in [
+        "send {money::%player%}",
+        "set {_total::1} to 3",
+        "set {_TOTAL} to 3",
+    ] {
+        let body = format!("on join:\n    set {{_total}} to 3\n    {bad}\n");
+        session.update(MAIN, 2, &*body).unwrap();
+        let analysis = analyze(&mut session);
+        assert!(analysis.accepted(), "{bad}");
+        assert!(
+            analysis
+                .symbols()
+                .iter()
+                .any(|s| s.name == "total" && s.writes.len() == 1)
+        );
+        assert!(
+            analysis
+                .rename_targets(body.find("total").unwrap(), Some("price"))
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn a_function_call_selects_the_declaration_and_only_its_name_is_editable() {
+    let mut session = session();
+    let source = "function increment(x: number) :: number:\n    return {_x} + 1\non load:\n    send increment(5) to console\n";
+    session.open(MAIN, 1, source).unwrap();
+    let analysis = analyze(&mut session);
+    let call = source.rfind("increment").unwrap();
+    assert_eq!(analysis.definitions_at(call)[0].start, 0);
+    let plan = session
+        .propose_rename(&analysis, call, Some("increase"))
+        .unwrap();
+    let edits = session.resolve(plan).unwrap().edits;
+    assert_eq!(edits.len(), 2);
+    for range in edits {
+        assert_eq!(&source[range.start..range.end], "increment");
+    }
+}
+
+#[test]
+fn deletion_is_a_binding_change_not_a_read() {
+    let text = "on load:\n    set {_counter} to 3\n    delete {_counter}\n";
+    let mut session = session();
+    session.open(MAIN, 1, text).unwrap();
+    let result = analyze(&mut session);
+    let pos = text.find("counter").unwrap();
+    assert!(result.accepted());
+    assert_eq!(result.references_at(pos, true).len(), 2);
+    assert!(result.references_at(pos, false).is_empty());
+}

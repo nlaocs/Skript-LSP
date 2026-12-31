@@ -41,7 +41,7 @@ impl Index {
         let target = &mut self.symbols[symbol.1];
         match access {
             Access::Declaration => target.declaration = Some(id),
-            Access::Write => target.writes.push(id),
+            Access::Write | Access::Mutation => target.writes.push(id),
             _ => target.references.push(id),
         }
         self.items[id.1].binding = Some(Binding {
@@ -50,6 +50,8 @@ impl Index {
             evidence,
             name_range,
             value: ValueEvidence::default(),
+            alias_known: false,
+            list: false,
         });
     }
 
@@ -100,6 +102,8 @@ impl Index {
             if let Some(parameters) = parameters(result, header, witnesses) {
                 for (i, (name, span, parameter)) in parameters.into_iter().enumerate() {
                     let exact = span.origins[0].original_range;
+                    let alias_known = parameter.alias_known;
+                    let list = !parameter.single;
                     let id = OccurrenceId(self.generation, self.items.len());
                     self.items[root.1].children.push(id);
                     self.items.push(Occurrence {
@@ -123,6 +127,10 @@ impl Index {
                         },
                     );
                     self.link(id, symbol, Access::Declaration, PARAMETERS, Some(exact));
+                    if let Some(binding) = &mut self.items[id.1].binding {
+                        binding.alias_known = alias_known;
+                        binding.list = list;
+                    }
                 }
             }
         }
@@ -140,7 +148,16 @@ impl Index {
         }
         for i in 0..syntax_count {
             let item = &self.items[i];
-            let Some(outer) = item.exact else { continue };
+            let Some(outer) = item.exact else {
+                if result.ast.nodes[item.node.unwrap()]
+                    .summary
+                    .as_ref()
+                    .is_some_and(|s| s.kind == "variable")
+                {
+                    self.uncertain.insert(item.scope);
+                }
+                continue;
+            };
             let node = &result.ast.nodes[item.node.unwrap()];
             let id = item.id;
             if let Some(call) = &node.function {
@@ -168,13 +185,28 @@ impl Index {
                 }
                 continue;
             }
-            let Some(parent) = item.parent else { continue };
-            if self.items[parent.1].exact.is_none() || self.items[item.scope.1].exact.is_none() {
+            if !node.summary.as_ref().is_some_and(|s| s.kind == "variable") {
                 continue;
             }
-            let Some((name, range)) = local(node, outer, source, witnesses) else {
+            let Some((name, range, alias_known, list)) = local(node, outer, source, witnesses)
+            else {
+                let known_global = witnesses.unique_issuer(node).is_some()
+                    && variable_identity(node).is_some_and(|v| {
+                        v.scope == "global" && v.resolution == "static" && !v.name.is_empty()
+                    });
+                if !known_global {
+                    self.uncertain.insert(item.scope);
+                }
                 continue;
             };
+            let Some(parent) = item.parent else {
+                self.uncertain.insert(item.scope);
+                continue;
+            };
+            if self.items[parent.1].exact.is_none() || self.items[item.scope.1].exact.is_none() {
+                self.uncertain.insert(item.scope);
+                continue;
+            }
             let owner = &result.ast.nodes[self.items[parent.1].node.unwrap()];
             let access = access(node, owner, nodes, witnesses);
             let symbol = self.symbol(
@@ -189,12 +221,16 @@ impl Index {
                 symbol,
                 access,
                 match access {
-                    Access::Write => CHANGE,
+                    Access::Write | Access::Mutation => CHANGE,
                     Access::Read => READ,
                     _ => IDENTITY,
                 },
                 range,
             );
+            if let Some(binding) = &mut self.items[id.1].binding {
+                binding.alias_known = alias_known;
+                binding.list = list;
+            }
         }
     }
 
@@ -216,7 +252,7 @@ impl Index {
         }) else {
             return;
         };
-        let mut pending = scope.children.clone();
+        let mut pending = vec![scope.id];
         while let Some(id) = pending.pop() {
             let Some(node) = raw.get(id) else { continue };
             let [line] = node.line.span.origins.as_slice() else {
@@ -236,12 +272,28 @@ impl Index {
                 && let [origin] = code.origins.as_slice()
                 && origin.kind == OriginKind::Exact
             {
-                if !blocked(&self.blocked, origin.original_range) {
+                if blocked(&self.blocked, origin.original_range) {
+                    self.uncertain.insert(root);
+                } else {
                     self.code.push((origin.original_range, root));
                 }
             }
         }
     }
+}
+
+fn variable_identity(node: &AstNode) -> Option<VariableIdentity> {
+    let summary = node.summary.as_ref()?;
+    let mut records = summary
+        .public_data
+        .iter()
+        .filter(|record| record.schema_id == IDENTITY);
+    let record = records.next()?;
+    if records.next().is_some() || record.schema_version != 1 {
+        return None;
+    }
+    let data: VariableIdentity = serde_json::from_str(&record.json).ok()?;
+    Some(data)
 }
 
 fn is_local(data: &VariableIdentity) -> bool {
@@ -253,20 +305,12 @@ fn local(
     outer: TextRange,
     source: &str,
     witnesses: &SemanticWitnesses<'_>,
-) -> Option<(String, Option<TextRange>)> {
+) -> Option<(String, Option<TextRange>, bool, bool)> {
     let summary = node.summary.as_ref()?;
     if summary.kind != "variable" || witnesses.unique_issuer(node).is_none() {
         return None;
     }
-    let mut records = summary
-        .public_data
-        .iter()
-        .filter(|record| record.schema_id == IDENTITY);
-    let record = records.next()?;
-    if records.next().is_some() || record.schema_version != 1 {
-        return None;
-    }
-    let data: VariableIdentity = serde_json::from_str(&record.json).ok()?;
+    let data = variable_identity(node)?;
     if !is_local(&data) {
         return None;
     }
@@ -285,7 +329,7 @@ fn local(
     };
     let mut sites = LocalCoverage::new(source, &[outer])?;
     (sites.observe_variable(outer, &data.name, data.list, name_range) && sites.complete())
-        .then_some((data.name, name_range))
+        .then_some((data.name, name_range, data.alias_key.is_some(), data.list))
 }
 
 fn contract<'a>(
@@ -346,6 +390,7 @@ fn parameters(
             ParameterType {
                 class_name: parameter.class_name,
                 single: parameter.single,
+                alias_known: parameter.identity.alias_key.is_some(),
             },
         ));
     }
@@ -383,6 +428,13 @@ fn access(
         if target == node.id {
             return if change.binding_role == "binding" && change.mode == "set" {
                 Access::Write
+            } else if change.binding_role == "binding"
+                && matches!(
+                    change.mode.as_str(),
+                    "delete" | "reset" | "add" | "remove" | "remove-all"
+                )
+            {
+                Access::Mutation
             } else {
                 Access::Unknown
             };

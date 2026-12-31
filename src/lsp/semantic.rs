@@ -498,31 +498,7 @@ impl Document {
         // Project discovery completeness alone does not certify reference coverage.
         // Recovery, faults and source-transforming macros require a richer rename
         // contract before they may participate in a source edit.
-        document.rename_complete = result.function_namespace_complete
-            && result.execution_status == parser_wasm::DocumentExecutionStatus::Complete
-            && result.component_failures.is_empty()
-            && result.unresolved_spans().next().is_none()
-            && result.raw_tree.diagnostics.is_empty()
-            && result.syntax.diagnostics.is_empty()
-            && result.effects.diagnostics.iter().all(|diagnostic| {
-                !matches!(
-                    diagnostic.severity,
-                    parser_wasm::host::DiagnosticSeverity::Error
-                )
-            })
-            && result.source.virtual_source() == result.source.original()
-            && result
-                .text_macro_calls
-                .iter()
-                .all(|call| call.expansion.is_none())
-            && result
-                .tree_macro_calls
-                .iter()
-                .all(|call| call.expansion.is_none())
-            && result
-                .ast_macro_calls
-                .iter()
-                .all(|call| call.expansion.is_none());
+        document.rename_complete = skript_analysis::rename::complete_source(result);
         document.name_edit_certificate = result.static_name_rename.clone();
         document.function_policy = result.functions.policy();
         document.index_function_calls(&ast);

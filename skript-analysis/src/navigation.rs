@@ -149,7 +149,7 @@ pub fn reference_ranges<'a, K: Eq + 'a>(
 }
 
 impl DocumentAnalysis {
-    fn bound(&self, byte: usize) -> Option<(&Occurrence, &Binding, &Symbol)> {
+    pub(crate) fn bound(&self, byte: usize) -> Option<(&Occurrence, &Binding, &Symbol)> {
         if !self.source.is_char_boundary(byte) {
             return None;
         }
@@ -175,7 +175,7 @@ impl DocumentAnalysis {
             return Vec::new();
         };
         let declaration = s.declaration.and_then(|id| self.occurrence(id)?.exact);
-        let write = if b.access == Access::Write {
+        let write = if matches!(b.access, Access::Write | Access::Mutation) {
             o.exact
         } else {
             b.value
@@ -202,7 +202,10 @@ impl DocumentAnalysis {
                 Some((
                     &b.symbol,
                     range,
-                    matches!(b.access, Access::Write | Access::Declaration),
+                    matches!(
+                        b.access,
+                        Access::Write | Access::Mutation | Access::Declaration
+                    ),
                 ))
             }),
         )

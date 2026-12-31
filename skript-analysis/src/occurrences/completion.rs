@@ -62,6 +62,11 @@ impl DocumentAnalysis {
             }
             let prior = symbol.declaration.iter().chain(&symbol.writes).any(|id| {
                 self.occurrence(*id)
+                    .filter(|item| {
+                        item.binding
+                            .as_ref()
+                            .is_some_and(|b| b.access != Access::Mutation)
+                    })
                     .and_then(|item| item.exact)
                     .is_some_and(|range| range.end <= start)
             });

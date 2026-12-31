@@ -52,6 +52,8 @@ pub struct Selection {
 pub enum Access {
     Declaration,
     Write,
+    /// Binding change that does not independently introduce a completion.
+    Mutation,
     Read,
     Call,
     Unknown,
@@ -73,6 +75,8 @@ pub struct Binding {
     pub access: Access,
     pub evidence: &'static str,
     pub name_range: Option<TextRange>,
+    pub(crate) alias_known: bool,
+    pub(crate) list: bool,
     pub value: ValueEvidence,
 }
 
@@ -80,6 +84,7 @@ pub struct Binding {
 pub struct ParameterType {
     pub class_name: String,
     pub single: bool,
+    pub(crate) alias_known: bool,
 }
 #[derive(Debug)]
 pub struct Occurrence {
@@ -161,7 +166,8 @@ pub(crate) struct Index {
     items: Vec<Occurrence>,
     symbols: Vec<Symbol>,
     pub(crate) lines: Lines,
-    code: Vec<(TextRange, OccurrenceId)>,
+    pub(crate) code: Vec<(TextRange, OccurrenceId)>,
+    pub(crate) uncertain: HashSet<OccurrenceId>,
     pub(crate) blocked: Vec<TextRange>,
 }
 
@@ -183,6 +189,7 @@ impl Index {
             symbols: vec![],
             lines: Lines::new(source),
             code: vec![],
+            uncertain: HashSet::new(),
             blocked: vec![],
         };
         let witnesses = result.semantic_witnesses();

@@ -5,6 +5,7 @@ mod environment;
 pub mod evidence;
 pub mod navigation;
 mod occurrences;
+pub mod rename;
 mod revision;
 pub use occurrences::{
     Access, Binding, ChildRole, Completion, Occurrence, OccurrenceId, ParameterType, Selection,
@@ -55,7 +56,8 @@ struct Document {
     version: i32,
     source: Arc<str>,
     active: Option<Revision>,
-    published: Option<Arc<Analysis>>,
+    // Dropping the slot also revokes access to new edit plans on retained results.
+    published: Option<(Arc<Analysis>, Arc<()>)>,
 }
 
 /// One host and guest state store per project. No filesystem discovery:
@@ -95,6 +97,11 @@ pub struct DocumentAnalysis {
     entry_scopes: Vec<completion::context::EntryScope>,
     batches: Vec<parser_wasm::host::EditorCompletionBatch>,
     calls: Vec<parser_wasm::host::HookCall>,
+    publication: Option<std::sync::Weak<()>>,
+    rename_complete: bool,
+    functions: Vec<skript_parser::FunctionDefinition>,
+    lookups: Vec<String>,
+    policy: skript_parser::FunctionVersionPolicy,
     certificate: Option<parser_wasm::host::StaticNameRenameCertificate>,
     complete: bool,
 }
@@ -120,6 +127,16 @@ impl DocumentAnalysis {
             catalog,
             batches: result.editor_completions.clone(),
             calls: result.syntax_calls.clone(),
+            publication: None,
+            rename_complete: rename::complete_source(result),
+            functions: result.functions.definitions(),
+            lookups: result
+                .functions
+                .lookups()
+                .iter()
+                .map(|f| f.name.clone())
+                .collect(),
+            policy: result.functions.policy(),
             certificate: result.static_name_rename.clone(),
             complete: matches!(
                 result.execution_status,
@@ -452,13 +469,17 @@ impl Session {
         if !self.accepts(&analysis) {
             return None;
         }
+        let mut analysis = analysis;
+        let live = Arc::new(());
+        analysis.analysis.publication = Some(Arc::downgrade(&live));
+        analysis.analysis.rename_complete &= self.documents.len() == 1;
         let analysis = Arc::new(analysis);
-        self.documents.get_mut(analysis.document())?.published = Some(analysis.clone());
+        self.documents.get_mut(analysis.document())?.published = Some((analysis.clone(), live));
         Some(analysis)
     }
 
     pub fn current(&self, id: &str) -> Option<&Arc<Analysis>> {
-        self.documents.get(id)?.published.as_ref()
+        self.documents.get(id)?.published.as_ref().map(|(a, _)| a)
     }
 
     pub fn is_current(&self, analysis: &Analysis) -> bool {

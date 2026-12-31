@@ -1,7 +1,7 @@
 //! Source edits consume the same authenticated bindings as references. A known
 //! declaration is insufficient when another participant has incomplete coverage.
 use super::*;
-use skript_analysis::source::{LocalCoverage, ascii_identifier};
+use skript_analysis::rename::{LocalSite, function_name, local_plan};
 
 pub(in crate::lsp) struct RenamePlan {
     pub range: Range,
@@ -128,30 +128,8 @@ impl Document {
             return Err("Current providers have not certified stable static name edits, or their runtime certificate was revoked".into());
         }
         let old_name = &symbol.definition.name;
-        if !ascii_identifier(old_name) {
-            return Err(
-                "The declaration name is outside the certified ASCII identifier edit grammar"
-                    .into(),
-            );
-        }
-        if symbol
-            .definition
-            .metadata
-            .get("function.name.edit-grammar")
-            .map(String::as_str)
-            != Some("ascii-identifier-v1")
-        {
-            return Err(
-                "The declaration producer has not certified a supported name-edit grammar".into(),
-            );
-        }
+        function_name(&symbol.definition, owner.function_policy, new_name)?;
         if let Some(new_name) = new_name {
-            if !ascii_identifier(new_name) || !owner.function_policy.accepts_name(new_name) {
-                return Err(
-                    "The new function name is not valid under this document's declaration policy"
-                        .into(),
-                );
-            }
             if documents.iter().any(|d| d.functions.iter().any(|candidate|
                 !std::ptr::eq(candidate, symbol) && candidate.definition.name.eq_ignore_ascii_case(new_name)))
                 || self.catalog.functions().any(|candidate| candidate.name.eq_ignore_ascii_case(new_name))
@@ -210,6 +188,7 @@ impl Document {
     ) -> Result<Option<RenamePlan>, String> {
         let Some(Occurrence {
             reference: Reference::Variable { identity, .. },
+            range,
             ..
         }) = self.at(position)
         else {
@@ -231,77 +210,43 @@ impl Document {
         if !self.name_edit_is_current() {
             return Err("Current providers have not certified stable static name edits, or their runtime certificate was revoked".into());
         }
-        if identity.list || identity.edit_range.is_none() || !ascii_identifier(&identity.key.name) {
-            return Err("This variable has no certified scalar identifier edit range; parameters and list families are not yet renameable".into());
-        }
-        if new_name.is_some_and(|name| !ascii_identifier(name)) {
-            return Err(
-                "This provider's rename contract accepts only ASCII identifier names".into(),
-            );
-        }
-        let old_name = &identity.key.name;
-        let mut coverage = self
+        let code = self
             .local_scopes
             .get(&identity.key.scope)
-            .and_then(|code| LocalCoverage::new(&self.source, code))
             .ok_or("Cannot verify local variable boundaries in this execution scope")?;
-        let mut edits = Vec::new();
-        for occurrence in &self.occurrences {
+        fn site(identity: &Identity, range: TextRange) -> LocalSite<'_> {
+            LocalSite {
+                name: &identity.key.name,
+                list: identity.list,
+                alias_known: identity.alias.is_some(),
+                range,
+                edit: identity.edit_range,
+            }
+        }
+        let sites = self.occurrences.iter().filter_map(|occurrence| {
             let Reference::Variable {
                 identity: candidate,
                 ..
             } = &occurrence.reference
             else {
-                continue;
+                return None;
             };
-            if candidate.key.scope != identity.key.scope
-                || candidate.key.context != identity.key.context
-                || !candidate.key.local
-            {
-                continue;
-            }
-            if candidate.alias.is_none() {
-                return Err("A potential case alias in this scope cannot be excluded under the unknown runtime case policy".into());
-            }
-            // A parser may have consumed several operands as one static name.
-            // Only exact, independently delimited occurrences cover source sites.
-            if !coverage.observe(
-                occurrence.range,
-                &candidate.key.name,
-                candidate.list,
-                candidate.edit_range,
-            ) {
-                return Err("A local identity or edit does not match its whole name".into());
-            }
-            if candidate.key.name == *old_name {
-                let range = candidate.edit_range.ok_or("A bound occurrence has no certified editable name; parameter and named-call bindings require additional source evidence")?;
-                edits.push(Location::new(
+            (candidate.key.local
+                && candidate.key.scope == identity.key.scope
+                && candidate.key.context == identity.key.context)
+                .then(|| site(candidate, occurrence.range))
+        });
+        let plan = local_plan(&self.source, code, site(identity, *range), sites, new_name)?;
+        let edits = plan
+            .edits
+            .iter()
+            .map(|&range| {
+                Ok(Location::new(
                     self.uri.clone(),
                     self.lines.range(&self.source, range)?,
-                ));
-            } else if candidate.key.name.eq_ignore_ascii_case(old_name)
-                || candidate
-                    .key
-                    .name
-                    .to_ascii_lowercase()
-                    .starts_with(&format!("{}::", old_name.to_ascii_lowercase()))
-                || new_name.is_some_and(|name| {
-                    candidate.key.name.eq_ignore_ascii_case(name)
-                        || candidate
-                            .key
-                            .name
-                            .to_ascii_lowercase()
-                            .starts_with(&format!("{}::", name.to_ascii_lowercase()))
-                })
-            {
-                return Err("The old or new variable name has a competing static name, list family or potential case alias in this scope".into());
-            }
-        }
-        edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
-        edits.dedup();
-        if !coverage.complete() || edits.is_empty() {
-            return Err("No complete variable edit set is available".into());
-        }
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         // Source aliases may never make one range edit a different symbol.
         for edit in &edits {
             for occurrence in &self.occurrences {
@@ -323,10 +268,8 @@ impl Document {
             return Err("Provider semantics changed while preparing the rename".into());
         }
         Ok(Some(RenamePlan {
-            range: self
-                .lines
-                .range(&self.source, identity.edit_range.unwrap())?,
-            placeholder: old_name.clone(),
+            range: self.lines.range(&self.source, plan.range)?,
+            placeholder: plan.placeholder,
             edits,
         }))
     }
