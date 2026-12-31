@@ -28,8 +28,8 @@ mod nested_frontiers;
 #[cfg(test)]
 mod nested_condition_tests;
 mod parameters;
-mod providers;
 mod prepared;
+mod providers;
 mod ranking;
 pub(super) use prepared::{OwnerAttempt, PreparedDocument, PreparedQuery, PreparedSection};
 mod signature;

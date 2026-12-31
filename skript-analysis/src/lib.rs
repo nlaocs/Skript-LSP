@@ -2,10 +2,15 @@
 mod diagnostics;
 mod environment;
 pub mod evidence;
+mod occurrences;
 mod revision;
+pub use occurrences::{
+    Access, Binding, ChildRole, Completion, Occurrence, OccurrenceId, Selection, Symbol, SymbolId,
+    SymbolKind, ValueEvidence,
+};
 pub mod source;
 
-pub use diagnostics::Diagnostic;
+pub use diagnostics::{Diagnostic, DiagnosticStage, Rejection};
 pub use environment::{Acquisition, AcquisitionStatus, Environment};
 pub use revision::{Revision, Revisions};
 
@@ -67,6 +72,7 @@ pub struct Analysis {
     source: Arc<str>,
     result: DocumentParseResult,
     diagnostics: Vec<Diagnostic>,
+    index: occurrences::Index,
     imports: Vec<Definition>,
     import_certificates: Option<Vec<parser_wasm::host::StaticNameRenameCertificate>>,
 }
@@ -309,6 +315,7 @@ impl Session {
             version: document.version,
             source: document.source.clone(),
             diagnostics: diagnostics::collect(&result),
+            index: occurrences::Index::build(&result, &document.source, &imports)?,
             result,
             imports,
             import_certificates,

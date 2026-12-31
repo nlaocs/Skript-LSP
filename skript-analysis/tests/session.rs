@@ -64,6 +64,17 @@ fn assert_bound(result: &Analysis, expected_byte_offset: usize) {
     };
     assert_eq!(definition.function.document_id, LIB);
     assert_eq!(definition.span.start, expected_byte_offset);
+    let call = bound_at(result, CALL.find("doubleValue").unwrap());
+    let selection = call.selection.as_ref().unwrap();
+    assert_eq!(
+        selection.registration.as_ref(),
+        Some(&definition.function.definition.registration_id)
+    );
+    let target = result
+        .symbol(call.binding.as_ref().unwrap().symbol)
+        .unwrap();
+    assert_eq!(target.import, Some(0));
+    assert_eq!(target.references, [call.id]);
     assert!(call_edit(result).is_some());
 }
 
@@ -213,6 +224,9 @@ fn recovery_with_unchanged_text_replaces_the_environment() {
         .unwrap();
     let recovered = analyze(&mut session);
     assert_ne!(failed.environment(), recovered.environment());
+    assert_eq!(failed.acquisition_gaps().count(), 1);
+    assert_eq!(recovered.acquisition_gaps().count(), 0);
+    assert!(failed.diagnostics().is_empty());
     let mut other = recovered.environment().clone();
     other.acquisitions[0].origin = "another server".into();
     assert_ne!(&other, recovered.environment());
@@ -297,4 +311,290 @@ fn the_library_and_each_caller_can_use_the_same_project() {
         let edit = session.propose(&result, call_edit).unwrap();
         assert!(session.resolve(edit).is_some());
     }
+}
+
+fn bound_at(result: &Analysis, byte: usize) -> &skript_analysis::Occurrence {
+    let mut sites = result.occurrences_at(byte).filter(|o| o.binding.is_some());
+    let site = sites.next().unwrap();
+    assert!(sites.all(|o| o.exact.unwrap().start != site.exact.unwrap().start));
+    site
+}
+
+#[test]
+fn repeated_operands_share_identity_but_never_imply_execution() {
+    use skript_analysis::{Access, ChildRole};
+    let mut project = session();
+    let source = "on load:\n    set {_n} to 4\n    set {_total} to {_n} * {_n}\n";
+    project.open(MAIN, 1, source).unwrap();
+    for (i, tail) in ["", "    set {_n} to 8\n"].into_iter().enumerate() {
+        if i > 0 {
+            project.update(MAIN, 2, format!("{source}{tail}")).unwrap();
+        }
+        let result = analyze(&mut project);
+        let mut sites = source
+            .match_indices("{_n}")
+            .map(|(byte, _)| bound_at(&result, byte));
+        let write = sites.next().unwrap();
+        let left = sites.next().unwrap();
+        let right = sites.next().unwrap();
+        assert_ne!(left.exact, right.exact);
+        assert_eq!(
+            (left.role.clone(), right.role.clone()),
+            (ChildRole::Left, ChildRole::Right)
+        );
+        assert_eq!(left.parent, right.parent);
+        let operation = result.occurrence(left.parent.unwrap()).unwrap();
+        assert_eq!(operation.children, [left.id, right.id]);
+        let selection = operation.selection.as_ref().unwrap();
+        assert!(selection.registration.is_some() && selection.pattern.is_none());
+        let assignment = result.occurrence(operation.parent.unwrap()).unwrap();
+        let selected = assignment.selection.as_ref().unwrap();
+        assert!(selected.native && selected.provider.is_some());
+        assert!(selected.pattern_index.is_some() && selected.pattern.is_some());
+        assert_eq!(
+            result.syntax(assignment.id).unwrap().syntax_id,
+            selected.syntax_id
+        );
+        let target = write.binding.as_ref().unwrap();
+        assert_eq!(target.access, Access::Write);
+        for operand in [left, right] {
+            let usage = operand.binding.as_ref().unwrap();
+            assert_eq!(usage.symbol, target.symbol);
+            assert_eq!(usage.access, Access::Read);
+            assert!(usage.value.reaching_write.is_none());
+            assert!(usage.value.executed.is_none());
+            assert!(usage.value.concrete_value.is_none());
+            let symbol = result.symbol(usage.symbol).unwrap();
+            assert_eq!(symbol.writes.len(), 1 + i);
+            assert_eq!(symbol.references, [left.id, right.id]);
+            assert!(symbol.declaration.is_none());
+        }
+    }
+}
+
+#[test]
+fn equal_parameter_uses_bind_to_their_own_headers() {
+    let mut project = session();
+    let text = "function red(n: number) :: number:\n    return {_n}\nfunction blue(n: number) :: number:\n    return {_n}\n";
+    project.open(MAIN, 1, text).unwrap();
+    for version in 1..=2 {
+        if version == 2 {
+            project
+                .update(
+                    MAIN,
+                    2,
+                    text.replacen("(n:", "(m:", 1).replacen("{_n}", "{_m}", 1),
+                )
+                .unwrap();
+        }
+        let result = analyze(&mut project);
+        let mut previous = None;
+        for (header, usage) in result
+            .source()
+            .match_indices(": number)")
+            .zip(result.source().match_indices("return "))
+        {
+            let read = bound_at(&result, usage.0 + 7);
+            let symbol = result
+                .symbol(read.binding.as_ref().unwrap().symbol)
+                .unwrap();
+            let declaration = result.occurrence(symbol.declaration.unwrap()).unwrap();
+            assert_eq!(declaration.exact.unwrap().start, header.0 - 1);
+            assert_eq!(declaration.scope, read.scope);
+            assert_eq!(symbol.references, [read.id]);
+            assert_ne!(Some(symbol.id), previous);
+            previous = Some(symbol.id);
+        }
+        assert!(previous.is_some());
+    }
+}
+
+#[test]
+fn handles_never_cross_publications_or_sessions() {
+    let mut project = session();
+    project.open(MAIN, 1, DECL).unwrap();
+    let old = analyze(&mut project);
+    let site = bound_at(&old, DECL.find("{_n}").unwrap());
+    let id = site.id;
+    let symbol = site.binding.as_ref().unwrap().symbol;
+    let check = |other: &Analysis| {
+        assert!(other.occurrence(id).is_none());
+        assert!(other.symbol(symbol).is_none());
+        assert!(other.syntax(id).is_none());
+    };
+    let pending = project.propose(&old, |_| Some(id)).unwrap();
+    check(&analyze(&mut project));
+    assert!(project.resolve(pending).is_none());
+    project.close(MAIN).unwrap();
+    project.open(MAIN, 1, DECL).unwrap();
+    check(&analyze(&mut project));
+    project
+        .open(LIB, 1, "on load:\n    set {_n} to 4\n")
+        .unwrap();
+    let other = project.compute(LIB).unwrap();
+    check(&project.publish(other).unwrap());
+    let mut independent = session();
+    independent.open(MAIN, 1, DECL).unwrap();
+    check(&analyze(&mut independent));
+    assert!(old.occurrence(id).is_some());
+    assert!(project.propose(&old, |_| Some(id)).is_none());
+}
+
+#[test]
+fn completion_reads_current_code_without_extending_the_binding_set() {
+    let mut project = session();
+    let head = "on load:\r";
+    let write = "    set {_limit} to 6\r\n";
+    let body = "    send \"😀%{_li}%\" to console # {_li}\n    exe\n";
+    for (index, (prefix, assignment, expected)) in [
+        ("", write, 1),
+        ("# note\n", write, 1),
+        ("", "", 0),
+        ("", write, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("{prefix}{head}{assignment}{body}");
+        if index == 0 {
+            project.open(MAIN, 1, text.clone()).unwrap();
+        } else {
+            project
+                .update(MAIN, index as i32 + 1, text.clone())
+                .unwrap();
+        }
+        let result = analyze(&mut project);
+        let cursor = text.find("{_li}").unwrap() + 4;
+        let comment = text.rfind("{_li}").unwrap() + 4;
+        let before = format!("{:?}", result.symbols());
+        let diagnostics = result.diagnostics();
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.ranges.iter().any(|r| &text[r.start..r.end] == "exe"))
+        );
+        let candidates = result.completions_at(cursor).unwrap();
+        assert_eq!(candidates.len(), expected);
+        if let Some(candidate) = candidates.first() {
+            let mut applied = text.clone();
+            applied.replace_range(
+                candidate.replace.start..candidate.replace.end,
+                &candidate.insert,
+            );
+            assert_eq!(applied, text.replacen("{_li}", "{_limit}", 1));
+            assert!(
+                result
+                    .symbol(candidate.symbol)
+                    .unwrap()
+                    .references
+                    .is_empty()
+            );
+        }
+        assert!(result.completions_at(comment).unwrap().is_empty());
+        assert!(
+            result
+                .completions_at(text.find('😀').unwrap() + 1)
+                .is_none()
+        );
+        assert_eq!(before, format!("{:?}", result.symbols()));
+        assert_eq!(diagnostics, result.diagnostics());
+        assert!(project.propose(&result, |_| Some(())).is_none());
+    }
+}
+
+#[test]
+fn failed_candidates_and_partial_headers_are_never_declarations() {
+    use skript_analysis::DiagnosticStage;
+    let mut project = session();
+    project
+        .open(MAIN, 1, "function doubleValue(n: num")
+        .unwrap();
+    let partial = analyze(&mut project);
+    assert!(!partial.diagnostics().is_empty());
+    assert!(partial.symbols().is_empty());
+    project.update(MAIN, 2, DECL).unwrap();
+    let complete = analyze(&mut project);
+    assert_eq!(
+        complete
+            .symbols()
+            .iter()
+            .filter(|s| s.declaration.is_some())
+            .count(),
+        2
+    );
+    assert!(partial.symbols().is_empty());
+    project
+        .update(MAIN, 3, "on load:\n    set {_x} to\n")
+        .unwrap();
+    let failed = analyze(&mut project);
+    assert!(!failed.symbols().iter().any(|s| s.name == "x"));
+    assert!(
+        failed
+            .diagnostics()
+            .iter()
+            .any(|d| matches!(d.stage, DiagnosticStage::Syntax(_))
+                && d.rejected
+                    .iter()
+                    .any(|r| r.registration.is_some()
+                        && !r.trace.failure.span.mapped.origins.is_empty())),
+        "{:?}",
+        failed.diagnostics()
+    );
+    project
+        .update(MAIN, 4, "on load:\n    set {_x} to 3\n")
+        .unwrap();
+    let repaired = analyze(&mut project);
+    assert!(repaired.diagnostics().is_empty());
+    assert_eq!(repaired.symbols()[0].writes.len(), 1);
+    let command = "command /nested:\n    permission: p\n    permission: q\n    trigger:\n        set {_lost} to\n";
+    project.update(MAIN, 5, command).unwrap();
+    let rejected = analyze(&mut project);
+    assert!(
+        rejected.diagnostics().iter().any(|d| !d.rejected.is_empty()
+            && d.ranges
+                .iter()
+                .any(|r| r.start == command.find("set").unwrap())),
+        "{:?}",
+        rejected.diagnostics()
+    );
+    assert!(!rejected.symbols().iter().any(|s| s.name == "lost"));
+}
+
+#[test]
+fn plural_parameter_keeps_the_next_slot_and_the_runtime_name() {
+    use skript_analysis::ChildRole;
+    let mut project = session();
+    let text = "function scaled(samples: numbers, factor: number) :: number:\n    return {_factor}\non load:\n    set {_distance} to abs(3)\n";
+    project.open(MAIN, 1, text).unwrap();
+    let result = analyze(&mut project);
+    let read = bound_at(&result, text.find("{_factor}").unwrap());
+    let symbol = result
+        .symbol(read.binding.as_ref().unwrap().symbol)
+        .unwrap();
+    assert_eq!(symbol.references, [read.id]);
+    assert_eq!(
+        result.occurrence(symbol.declaration.unwrap()).unwrap().role,
+        ChildRole::Parameter(1)
+    );
+    let plural = result
+        .symbols()
+        .iter()
+        .find(|s| s.name == "samples::*")
+        .unwrap();
+    let name = result
+        .occurrence(plural.declaration.unwrap())
+        .unwrap()
+        .exact
+        .unwrap();
+    assert_eq!(&text[name.start..name.end], "samples");
+    let call = result
+        .occurrences_at(text.find("abs(").unwrap())
+        .find(|site| {
+            result
+                .syntax(site.id)
+                .is_some_and(|node| node.function.is_some())
+        })
+        .unwrap();
+    let selected = call.selection.as_ref().unwrap();
+    assert!(selected.registration.is_some() && selected.definition.is_some());
 }
