@@ -408,6 +408,57 @@ fn completion_uses_real_catalog_and_current_document_with_safe_original_edits() 
 }
 
 #[test]
+fn local_completion_survives_branch_exit_but_history_stays_in_its_body() {
+    let mut client = Client::initialized(&[]);
+    for (version, otherwise) in [(1, "    else:\n        set {_amount} to 9\n"), (2, "")] {
+        let source = format!(
+            concat!(
+                "on load:\n",
+                "    if chance of 50%:\n",
+                "        set {{_amount}} to 4\n",
+                "        send {{_ambient}} to console\n",
+                "{}",
+                "    send {{_amt}} to console\n",
+                "    # {{_am}}\n",
+                "on join:\n",
+                "    send {{_am}} to console\n",
+                "function example():\n",
+                "    send {{_am}} to console\n",
+            ),
+            otherwise
+        );
+        if version == 1 {
+            client.open(version, &source);
+        } else {
+            client.change(version, &source);
+        }
+        assert!(client.diagnostics(version).diagnostics.is_empty());
+        let row = if otherwise.is_empty() { 4 } else { 6 };
+        let result = client.completion(10, row, 13);
+        let items = result["items"].as_array().unwrap();
+        let mut hits = items.iter().filter(|item| item["label"] == "{_amount}");
+        let item = hits.next().expect("same event, after the branch");
+        assert!(hits.next().is_none());
+        assert_eq!(item["filterText"], "{_amount}");
+        assert_eq!(item["textEdit"]["range"], json!(range(row, 9, row, 13)));
+        assert_eq!(item["textEdit"]["newText"], "{_amoun");
+        assert!(!items.iter().any(|item| item["label"] == "{_ambient}"));
+
+        for (line, column) in [(row + 1, 10), (row + 3, 13), (row + 5, 13)] {
+            let other = client.completion(11, line, column);
+            assert!(
+                !other["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["label"] == "{_amount}")
+            );
+        }
+    }
+    client.finish();
+}
+
+#[test]
 fn completion_without_snippet_support_never_inserts_placeholder_syntax() {
     let mut client = Client::spawn();
     client.initialize(&snapshot(), &[]);

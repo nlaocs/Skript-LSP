@@ -773,17 +773,10 @@ impl Document {
                 self.push_type_values(line, offset, word_start, word_end, references, &mut items)?;
         }
         if expression {
-            let start = variable_start.unwrap_or(word_start);
-            let mut end = word_end;
-            if let Some(start) = variable_start {
-                match cursor::variable_edit_end(&self.source[start..line.range.end], offset - start)
-                {
-                    Ok(Some(close)) => end = start + close,
-                    Ok(None) => end = line.range.end,
-                    Err(()) => return Ok(empty()),
-                }
-            }
-            let query = &self.source[start..offset];
+            let query = &self.source[type_edit.start..offset];
+            let locals;
+            // Reserve a spelling before type checks so that a weaker source
+            // cannot reintroduce a rejected parameter or local.
             let mut seen = HashSet::new();
             for owner in &line.ancestors {
                 for parameter in self.parameters.get(owner).into_iter().flatten() {
@@ -793,6 +786,7 @@ impl Document {
                         parameter.source.trim_start_matches('{')
                     };
                     if starts(search, query)
+                        && seen.insert(parameter.source.as_str())
                         && (parameter.list
                             || !self.incompatible_variable(
                                 &parameter.name,
@@ -800,7 +794,6 @@ impl Document {
                                 type_edit,
                                 &mut completion_type_budget,
                             ))
-                        && seen.insert(parameter.source.as_str())
                     {
                         let mut item = self.item(
                             &parameter.source,
@@ -812,7 +805,7 @@ impl Document {
                             ),
                             &format!("parameter:{}:{}", owner.get(), parameter.source),
                             CompletionItemKind::VARIABLE,
-                            TextRange::new(start, end),
+                            type_edit,
                             false,
                         )?;
                         item.data = Some(serde_json::json!({"declaredType": {
@@ -826,11 +819,41 @@ impl Document {
                     }
                 }
             }
-            let locals = self
-                .analysis
-                .as_ref()
-                .and_then(|a| a.completions_at(offset))
-                .unwrap_or_default();
+            // A name can be visible throughout its execution scope even when
+            // the statement that writes it is in a nested body.
+            if references && let Some(analysis) = &self.analysis {
+                locals = analysis.completions_at(offset).unwrap_or_default();
+                for local in &locals {
+                    let Some(symbol) = analysis.symbol(local.symbol) else {
+                        continue;
+                    };
+                    if local.replace.start != type_edit.start
+                        || !seen.insert(local.label.as_str())
+                        || self.incompatible_variable(
+                            &symbol.name,
+                            &local.label,
+                            type_edit,
+                            &mut completion_type_budget,
+                        )
+                    {
+                        continue;
+                    }
+                    let mut item = self.item(
+                        &local.label,
+                        &local.insert,
+                        "local variable in this scope; runtime value unknown",
+                        &format!("variable:{}", local.label),
+                        CompletionItemKind::VARIABLE,
+                        local.replace,
+                        false,
+                    )?;
+                    // The exact edit can leave a suffix to the right of the cursor.
+                    item.filter_text = Some(local.label.clone());
+                    items.push_matching(item, &local.label);
+                }
+            }
+            // Reference history also covers incomplete input. Only these
+            // supplemental local names require an enclosing raw body.
             for variable in self.variables.iter().filter(|_| references) {
                 if variable.local
                     && (variable.observed >= offset
@@ -845,6 +868,7 @@ impl Document {
                     variable.source.trim_start_matches('{')
                 };
                 if starts(search, query)
+                    && !seen.contains(variable.source.as_str())
                     && !variable.canonical_name.as_ref().is_some_and(|name| {
                         self.incompatible_variable(
                             name,
@@ -853,27 +877,17 @@ impl Document {
                             &mut completion_type_budget,
                         )
                     })
-                    && seen.insert(variable.source.as_str())
                 {
-                    // A witnessed local has an exact edit. Retain history-based
-                    // suggestions for other variables, including incomplete input.
-                    let local = locals
-                        .iter()
-                        .find(|c| c.label == variable.source && c.replace.start == start);
-                    let mut item = self.item(
+                    seen.insert(variable.source.as_str());
+                    let item = self.item(
                         &variable.source,
-                        local.map_or(&variable.source, |c| &c.insert),
+                        &variable.source,
                         "variable reference history; binding and type are unknown",
                         &format!("variable:{}", variable.source),
                         CompletionItemKind::VARIABLE,
-                        local.map_or(TextRange::new(start, end), |c| c.replace),
+                        type_edit,
                         false,
                     )?;
-                    // Filtering uses the full spelling even when part of the
-                    // name and closing brace are already present.
-                    if local.is_some() {
-                        item.filter_text = Some(variable.source.clone());
-                    }
                     items.push_matching(item, search);
                 }
             }

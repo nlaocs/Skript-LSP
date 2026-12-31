@@ -399,6 +399,34 @@ fn function_cardinality_and_converters_reuse_the_native_rules() {
 }
 
 #[test]
+fn shared_locals_respect_type_exclusions_and_wait_for_semantic_completion() {
+    let source = concat!(
+        "on load:\n",
+        "    set {_arg_text} to \"hello\"\n",
+        "    set {_arg_number} to 1\n",
+        "    {_arg_} matches \"x\"\n",
+    );
+    let (_, mut view, parsed, _) = parse(source);
+    let analysis = skript_analysis::DocumentAnalysis::from_result(&parsed, catalog(), &[]).unwrap();
+    let offset = source.rfind("{_arg_").unwrap() + "{_arg_".len();
+    let locals = analysis.completions_at(offset).unwrap();
+    for label in ["{_arg_number}", "{_arg_text}"] {
+        assert!(locals.iter().any(|local| local.label == label));
+    }
+    view.analysis = Some(Arc::new(analysis));
+    let p = position(source, "{_arg_");
+    let early = view.syntax_at(p, false).unwrap();
+    assert!(declaration_labels(&early).is_empty());
+    let result = view.at(p, false).unwrap();
+    let names = declaration_labels(&result);
+    assert!(!names.contains(&"{_arg_number}"), "{names:?}");
+    assert_eq!(
+        names.iter().filter(|&&name| name == "{_arg_text}").count(),
+        1
+    );
+}
+
+#[test]
 fn adopted_variable_type_is_not_borrowed_from_other_parent_patterns() {
     let source = "function check_types(arg_text: text, arg_number: number):\n    set {_arg_number} to 1\n    {_arg_} matches \"x\"\n";
     let (early, mut view, _, _) = parse(source);
