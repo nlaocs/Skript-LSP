@@ -317,28 +317,34 @@ impl<'a> Collector<'a> {
             } else {
                 reasons.join("; ")
             };
-            let mismatch = deepest
+            let types = deepest
                 .failure
                 .reasons
                 .iter()
                 .find_map(|reason| match reason {
-                    skript_parser::PatternFailureReason::TypeMismatch { expected, actual } => {
-                        Some((expected, actual))
-                    }
+                    skript_parser::PatternFailureReason::TypeMismatch { expected, actual }
+                    | skript_parser::PatternFailureReason::ConversionUnknown {
+                        expected,
+                        actual,
+                        ..
+                    } => Some((expected, actual)),
                     _ => None,
                 });
+            let (code, severity) = match deepest.failure.reasons.as_slice() {
+                [skript_parser::PatternFailureReason::ConversionUnknown { .. }] => {
+                    ("parser.conversion-unknown", Severity::Warning)
+                }
+                _ if types.is_some() => ("parser.type-mismatch", Severity::Error),
+                _ => ("parser.syntax-incomplete", Severity::Error),
+            };
             self.add(
-                if mismatch.is_some() {
-                    "parser.type-mismatch"
-                } else {
-                    "parser.syntax-incomplete"
-                },
+                code,
                 &message,
-                Severity::Error,
+                severity,
                 native_origins(&deepest.failure.span.mapped),
                 Vec::new(),
             )?;
-            if let Some((expected, actual)) = mismatch {
+            if let Some((expected, actual)) = types {
                 self.diagnostics
                     .last_mut()
                     .expect("just added diagnostic")
@@ -572,6 +578,13 @@ fn failure_reason(reason: &skript_parser::PatternFailureReason) -> String {
         Reason::TypeExpression { expected } => {
             format!("Expected expression type: {}", expected.join(", "))
         }
+        Reason::ConversionUnknown {
+            expected, actual, ..
+        } => format!(
+            "Incomplete converter data: cannot verify conversion from {} to {}",
+            actual.join(" or "),
+            expected.join(" or ")
+        ),
         Reason::TypeMismatch { expected, actual } => {
             format!(
                 "Expected {}, found {}",

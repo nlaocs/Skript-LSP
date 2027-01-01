@@ -7145,6 +7145,13 @@ fn effect_failure_reason(reason: &PatternFailureReason) -> String {
             expected.join("/"),
             actual.join("/")
         ),
+        PatternFailureReason::ConversionUnknown {
+            expected, actual, ..
+        } => format!(
+            "conversion-unknown:expected={};actual={}",
+            expected.join("/"),
+            actual.join("/")
+        ),
         PatternFailureReason::EventRestricted { supported, current } => format!(
             "event-restricted:supported={};current={}",
             supported.join("/"),

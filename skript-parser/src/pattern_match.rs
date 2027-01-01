@@ -668,6 +668,13 @@ pub enum PatternFailureReason {
         expected: Vec<String>,
         actual: Vec<String>,
     },
+    /// The argument parsed, but the available converters cannot settle its type.
+    ConversionUnknown {
+        expected: Vec<String>,
+        actual: Vec<String>,
+        /// The conversion belongs to a complete list with an unresolved child.
+        list: bool,
+    },
     DefaultExpression {
         capture_index: usize,
         expression: PatternTypeExpr,
@@ -2740,6 +2747,7 @@ impl<'input, 'candidate, 'ext, E: PatternMatchEnvironment>
                         .any(|reason| match reason {
                             PatternFailureReason::EventRestricted { .. }
                             | PatternFailureReason::TypeParserUnresolved { .. }
+                            | PatternFailureReason::ConversionUnknown { .. }
                             | PatternFailureReason::TypeMismatch { .. } => true,
                             PatternFailureReason::HookRejected { .. } => has_semantic_diagnostics,
                             _ => false,

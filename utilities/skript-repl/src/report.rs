@@ -1313,6 +1313,10 @@ enum FailureReasonReport {
         expected: Vec<String>,
         actual: Vec<String>,
     },
+    ConversionUnknown {
+        expected: Vec<String>,
+        actual: Vec<String>,
+    },
     EventRestricted {
         supported: Vec<String>,
         current: Vec<String>,
@@ -1354,6 +1358,11 @@ impl FailureReasonReport {
                 "expected {}, found {}",
                 style.java_classes(expected, " or "),
                 style.java_classes(actual, " or ")
+            ),
+            Self::ConversionUnknown { expected, actual } => format!(
+                "incomplete converter data for {} to {}",
+                style.java_classes(actual, " or "),
+                style.java_classes(expected, " or ")
             ),
             Self::EventRestricted { supported, current } if current.is_empty() => {
                 format!(
@@ -2441,6 +2450,9 @@ fn failure_report(failure: PatternFailure) -> FailureReport {
                 PatternFailureReason::TypeMismatch { expected, actual } => {
                     FailureReasonReport::TypeMismatch { expected, actual }
                 }
+                PatternFailureReason::ConversionUnknown {
+                    expected, actual, ..
+                } => FailureReasonReport::ConversionUnknown { expected, actual },
                 PatternFailureReason::EventRestricted { supported, current } => {
                     FailureReasonReport::EventRestricted { supported, current }
                 }

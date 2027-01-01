@@ -246,6 +246,9 @@ impl FailureTrace {
 
     pub(crate) fn progress(&self) -> usize {
         let root = self.root_cause();
+        if self.conversion_unknown() {
+            return self.failure.span.mapped.virtual_range.end;
+        }
         if root
             .failure
             .reasons
@@ -256,6 +259,36 @@ impl FailureTrace {
             root.failure.span.mapped.virtual_range.end
         } else {
             root.failure.span.mapped.virtual_range.start
+        }
+    }
+
+    pub(crate) fn conversion_unknown(&self) -> bool {
+        matches!(
+            self.root_cause().failure.reasons.as_slice(),
+            [crate::PatternFailureReason::ConversionUnknown { .. }]
+        )
+    }
+
+    pub(crate) fn unresolved_list(&self) -> bool {
+        self.frame.is_none()
+            && matches!(
+                self.failure.reasons.as_slice(),
+                [crate::PatternFailureReason::ConversionUnknown { list: true, .. }]
+            )
+    }
+
+    // Rank by the validated list extent but label the unconverted element.
+    pub(crate) fn in_unresolved_list(self, span: MatchSpan) -> Self {
+        let mut failure = self.root_cause().failure.clone();
+        failure.span = span;
+        if let [crate::PatternFailureReason::ConversionUnknown { list, .. }] =
+            failure.reasons.as_mut_slice()
+        {
+            *list = true;
+        }
+        Self {
+            cause: Some(Box::new(self)),
+            ..Self::leaf(failure)
         }
     }
 

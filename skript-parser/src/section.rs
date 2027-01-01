@@ -1025,7 +1025,12 @@ pub(crate) fn parse_section_body<E: ExpressionParseEnvironment>(
                             continue;
                         }
 
-                        if effect_matches.function_rejected() {
+                        if effect_matches.function_rejected()
+                            || matches!(
+                                effect_matches.native_function,
+                                crate::NativeFunctionMatch::Unresolved
+                            )
+                        {
                             preceding_sections.clear();
                             extend_match_diagnostics(
                                 session,

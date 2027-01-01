@@ -1599,6 +1599,7 @@ pub enum ExpressionParseError {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct MemoKey {
     range: TextRange,
+    argument: bool,
     candidate_ends: Vec<usize>,
     expected_type_id: usize,
     allow_literals: bool,
@@ -1675,6 +1676,11 @@ pub(crate) struct ExpressionSession<'a, E> {
     candidate_scopes: Vec<CandidateScope>,
     config: ExpressionParserConfig,
     root_selection_depth: usize,
+    /// A diagnostic argument probe must not recursively launch other probes.
+    pub(crate) probing_argument: bool,
+    /// Only the outer typed request owns argument list recovery. A pattern
+    /// may speculatively parse the same text with a different expectation.
+    argument_request: Option<(TextRange, usize, usize)>,
     memo: HashMap<MemoKey, PrefixParse>,
     reserved_memo_slots: usize,
     active: HashSet<MemoKey>,
@@ -1913,6 +1919,8 @@ impl<'a, E: ExpressionParseEnvironment> ExpressionSession<'a, E> {
             candidate_scopes: Vec::new(),
             config,
             root_selection_depth: 0,
+            probing_argument: false,
+            argument_request: None,
             memo: HashMap::new(),
             reserved_memo_slots: 0,
             active: HashSet::new(),
@@ -2516,6 +2524,46 @@ impl<'a, E: ExpressionParseEnvironment> ExpressionSession<'a, E> {
             .candidates)
     }
 
+    pub(crate) fn parse_argument(
+        &mut self,
+        range: TextRange,
+        expected: &[ExpressionExpectedType],
+        depth: usize,
+    ) -> Result<PrefixParse, ExpressionParseError> {
+        let previous = self.argument_request;
+        self.argument_request = (!self.catalog.conversion_known() && !self.probing_argument)
+            .then(|| (range, depth, self.expected_type_id(expected)));
+        let parsed =
+            self.parse_prefixes_detailed(range, &[range.end], expected, true, true, 0, depth);
+        self.argument_request = previous;
+        parsed
+    }
+
+    pub(crate) fn probe_argument(
+        &mut self,
+        range: TextRange,
+        expected: &[ExpressionExpectedType],
+        depth: usize,
+    ) -> Result<Vec<ExpressionCandidate>, ExpressionParseError> {
+        let checkpoint = self
+            .begin_recovery_scope()
+            .map_err(|error| self.environment_error(error))?;
+        // Preserve outer left-recursion seeds. Recovery entries are isolated
+        // and count against the remaining budget of the current session.
+        let outer = std::mem::take(&mut self.memo);
+        let reserved = self.reserved_memo_slots;
+        self.reserved_memo_slots += outer.len();
+        self.probing_argument = true;
+        let parsed =
+            self.parse_prefixes_detailed(range, &[range.end], expected, true, true, 0, depth);
+        self.probing_argument = false;
+        let finished = self.finish_recovery_scope(checkpoint, false);
+        self.memo = outer;
+        self.reserved_memo_slots = reserved;
+        finished.map_err(|error| self.environment_error(error))?;
+        Ok(parsed?.candidates)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn parse_prefixes_detailed(
         &mut self,
@@ -2562,6 +2610,7 @@ impl<'a, E: ExpressionParseEnvironment> ExpressionSession<'a, E> {
         let expected_type_id = self.expected_type_id(expected_types);
         let key = MemoKey {
             range,
+            argument: self.argument_request == Some((range, depth, expected_type_id)),
             candidate_ends: candidate_ends.to_vec(),
             expected_type_id,
             allow_literals,
@@ -2784,7 +2833,9 @@ impl<'a, E: ExpressionParseEnvironment> ExpressionSession<'a, E> {
                         &[],
                         allow_literals,
                         allow_expressions,
-                    ) {
+                    ) && (self.catalog.conversion_known()
+                        || self.multiplicity_matches(leaf.multiplicity, expected_types))
+                    {
                         let trace = self.type_mismatch_trace(
                             self.map_range(leaf.range)?,
                             leaf.return_type.as_ref(),
@@ -2982,11 +3033,13 @@ impl<'a, E: ExpressionParseEnvironment> ExpressionSession<'a, E> {
                 .map_err(|message| self.environment_error(message))?;
             let mut children = Vec::with_capacity(raw.pieces.len());
             let mut child_starts = Vec::with_capacity(raw.pieces.len());
+            let mut unresolved = None;
             let mut first = 0;
             let mut valid = true;
             while first < raw.pieces.len() {
                 let mut accepted = None;
                 let mut current_failure = None;
+                let mut uncertain_piece = None;
                 let mut attempted_range = None;
                 for last in first..raw.pieces.len() {
                     if first == 0 && last + 1 == raw.pieces.len() {
@@ -3011,9 +3064,46 @@ impl<'a, E: ExpressionParseEnvironment> ExpressionSession<'a, E> {
                         accepted = Some((last, parsed.candidates.remove(0).node));
                         break;
                     }
-                    current_failure = choose_failure_trace(current_failure, parsed.failure);
+                    if first == last
+                        && self.argument_request.is_some_and(|request| {
+                            request == (list_range, depth, self.expected_type_id(expected_types))
+                        })
+                        && let Some(trace) = crate::function::uncertain_argument(
+                            self,
+                            candidate_range,
+                            expected_types,
+                            parsed.failure.as_ref(),
+                            depth + 1,
+                            false,
+                        )?
+                    {
+                        uncertain_piece = Some((last, Some(trace)));
+                    }
+                    if parsed
+                        .failure
+                        .as_ref()
+                        .is_some_and(|trace| trace.conversion_unknown() && !trace.unresolved_list())
+                    {
+                        uncertain_piece.get_or_insert((last, parsed.failure));
+                    } else if parsed
+                        .failure
+                        .as_ref()
+                        .is_some_and(FailureTrace::unresolved_list)
+                    {
+                        continue;
+                    } else {
+                        current_failure = choose_failure_trace(current_failure, parsed.failure);
+                    }
                 }
                 let Some((last, node)) = accepted else {
+                    if let Some((last, trace)) = uncertain_piece {
+                        // Check the rest of the list and its cardinality before
+                        // attributing this failure to missing conversions alone.
+                        unresolved = choose_failure_trace(unresolved, trace);
+                        child_starts.push(first);
+                        first = last + 1;
+                        continue;
+                    }
                     if current_failure.is_none()
                         && let Some(range) = attempted_range
                     {
@@ -3031,13 +3121,26 @@ impl<'a, E: ExpressionParseEnvironment> ExpressionSession<'a, E> {
                 children.push(node);
                 first = last + 1;
             }
-            if !valid || children.len() < 2 {
+            if !valid || child_starts.len() < 2 {
                 self.defer_expression_candidate(false)
                     .map_err(|message| self.environment_error(message))?;
                 continue;
             }
 
             let conjunction = raw.conjunction_for_children(&child_starts);
+            if let Some(unresolved) = unresolved {
+                if conjunction == ExpressionListConjunction::And
+                    && expected_types.iter().any(|ty| ty.plural)
+                    && !children.iter().any(crate::function::is_expression_list)
+                    || conjunction == ExpressionListConjunction::Or
+                        && expected_types.iter().any(|ty| !ty.plural)
+                {
+                    failure = Some(unresolved.in_unresolved_list(self.map_range(list_range)?));
+                }
+                self.defer_expression_candidate(false)
+                    .map_err(|message| self.environment_error(message))?;
+                continue;
+            }
             if conjunction == ExpressionListConjunction::And
                 && expected_types.iter().all(|expected| !expected.plural)
             {
@@ -3711,6 +3814,12 @@ impl<'a, E: ExpressionParseEnvironment> ExpressionSession<'a, E> {
                 .map_err(|message| self.environment_error(message))?;
         }
         if !accepted {
+            // A missing conversion cannot repair a cardinality error.
+            if !self.catalog.conversion_known()
+                && !self.multiplicity_matches(multiplicity, expected_types)
+            {
+                return Ok(RegisteredNodeResolution::Rejected(None));
+            }
             let trace = self
                 .type_mismatch_trace(
                     span.clone(),

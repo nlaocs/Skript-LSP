@@ -49,6 +49,99 @@ fn analyze(analyzer: &mut ParserAnalyzer, source: &str, revision: u64) -> Analys
 }
 
 #[test]
+fn incomplete_converters_leave_only_viable_function_arguments_unresolved() {
+    let base = crate::lsp::test_support::runtime_catalog();
+    let empty = syntaxes::Catalog::new(syntaxes::CatalogParts {
+        syntaxes: base.syntaxes().to_vec(),
+        converters: Vec::new(),
+        comparators: base.comparators().to_vec(),
+        event_values: base.event_values().to_vec(),
+        properties: base.properties().to_vec(),
+        operators: base.operators().to_vec(),
+        operations: base.operations().clone(),
+        differences: base.differences().to_vec(),
+        classes: base.classes().to_vec(),
+        aliases: base.aliases().clone(),
+        plural_rules: base.plural_rules().clone(),
+        language: base
+            .language_entries()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect(),
+    });
+    let source = "function countItems(amount: integer):\n    send {_amount} to console\non load:\n    countItems(3.5)\n    countItems(random number between 2 and 9)\n    countItems(3.5 + 2)\n    countItems(7)\n";
+    let mut parser = analyzer_with_catalog(Arc::new(empty.clone().with_incomplete_conversions()));
+    let result = analyze(&mut parser, source, 1);
+    let (items, _) = diagnostics(&result);
+    assert_eq!(items.len(), 3, "{items:?}");
+    for (line, item) in (3..6).zip(items) {
+        let input = source.lines().nth(line).unwrap();
+        assert_eq!(
+            item.range,
+            Range::new(
+                Position::new(line as u32, 15),
+                Position::new(line as u32, input.len() as u32 - 1)
+            )
+        );
+        assert_eq!(
+            item.code,
+            Some(NumberOrString::String("parser.conversion-unknown".into()))
+        );
+        assert_eq!(item.severity, Some(DiagnosticSeverity::WARNING));
+        assert_eq!(
+            item.data.as_ref().unwrap()["expectedTypes"],
+            serde_json::json!(["java.lang.Long"])
+        );
+    }
+    let invalid = analyze(
+        &mut parser,
+        &source.replace("countItems(7)", "countItems()"),
+        2,
+    );
+    assert!(
+        diagnostics(&invalid)
+            .0
+            .iter()
+            .any(|item| item.range.start.line == 6
+                && item.severity == Some(DiagnosticSeverity::ERROR))
+    );
+    let nested = "function measured(n: integer) :: number:\n    return 2.5\nfunction total(ns: integers):\n    send {_ns::*} to console\nfunction units(n: integer):\n    send {_n} to console\non load:\n    total(7, 2.5)\n    units(2.5 or 3)\n    units(measured(3.5))\n    total(measured(3.5), invalid expression)\n    units(measured(3.5) and 2)\n    total(2.5, measured(3.5))\n    total(measured(3.5), 2.5)\n    total((1, 2), measured(3.5))\n    total(2.5 or 3)\n    total((1, 2.5), 3)\n    total((measured(2.5), 3), 4)\n    total((measured(2.5)), 3)\n";
+    let mixed = analyze(&mut parser, nested, 3);
+    let (items, _) = diagnostics(&mixed);
+    for line in 7..19 {
+        let severity = if matches!(line, 7..=9 | 12 | 13 | 18) {
+            DiagnosticSeverity::WARNING
+        } else {
+            DiagnosticSeverity::ERROR
+        };
+        let on_line = items.iter().filter(|item| item.range.start.line == line);
+        if severity == DiagnosticSeverity::WARNING {
+            for item in on_line.clone() {
+                assert_eq!(
+                    item.data.as_ref().unwrap()["expectedTypes"],
+                    serde_json::json!(["java.lang.Long"])
+                );
+            }
+        }
+        assert_eq!(
+            on_line.map(|item| item.severity).collect::<Vec<_>>(),
+            vec![Some(severity)],
+            "{items:?}"
+        );
+    }
+    let known = analyze(&mut analyzer_with_catalog(Arc::new(empty)), source, 1);
+    assert_eq!(
+        diagnostics(&known)
+            .0
+            .iter()
+            .filter(|item| item.severity == Some(DiagnosticSeverity::ERROR))
+            .count(),
+        3
+    );
+    let full = analyze(&mut analyzer_with_catalog(base), source, 1);
+    assert!(diagnostics(&full).0.is_empty());
+}
+
+#[test]
 fn rename_uses_function_identity_and_rejects_collisions_and_incomplete_coverage() {
     let source = "function first(value: number) :: number:\n    return {_value}\nfunction second(value: number) :: number:\n    return {_value}\non join:\n    send first(1)\n";
     let mut parser = analyzer();

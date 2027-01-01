@@ -298,6 +298,7 @@ struct CallSyntax {
 
 enum Selection {
     None,
+    Unresolved(FailureTrace),
     One(Box<ExpressionCandidate>),
     Ambiguous,
 }
@@ -333,7 +334,7 @@ pub(crate) fn parse_function_call<E: ExpressionParseEnvironment>(
 pub(crate) enum FunctionStatementParse {
     NotCall,
     Selected(ExpressionNode),
-    Rejected(Option<FailureTrace>),
+    Unselected(Option<FailureTrace>),
 }
 
 /// A statement requires the complete call and may discard any return value.
@@ -362,7 +363,7 @@ pub(crate) fn parse_function_statement<E: ExpressionParseEnvironment>(
             session.select_expression(&candidate.node)?;
             Ok(FunctionStatementParse::Selected(candidate.node))
         } else {
-            Ok(FunctionStatementParse::Rejected(parsed.failure))
+            Ok(FunctionStatementParse::Unselected(parsed.failure))
         }
     })();
     let accepted = matches!(&parsed, Ok(FunctionStatementParse::Selected(_)));
@@ -394,7 +395,8 @@ fn resolve_function_call<E: ExpressionParseEnvironment>(
         .filter(|definition| {
             expected_types.is_none_or(|expected| {
                 definition.return_type.is_some()
-                    && session.return_type_matches(definition.return_type.as_ref(), expected)
+                    && (session.return_type_matches(definition.return_type.as_ref(), expected)
+                        || !session.catalog().conversion_known())
                     && session
                         .multiplicity_matches(Some(definition.return_multiplicity()), expected)
             })
@@ -418,8 +420,15 @@ fn resolve_function_call<E: ExpressionParseEnvironment>(
         .copied()
         .filter(|definition| !definition.is_list_signature())
         .collect::<Vec<_>>();
-    let (exact, exact_failure) = select_unique(session, &call, &exact, depth, false)?;
+    let (exact, exact_failure) =
+        select_unique(session, call, &exact, depth, false, expected_types)?;
     match exact {
+        Selection::Unresolved(trace) => {
+            return Ok(PrefixParse {
+                candidates: Vec::new(),
+                failure: Some(trace),
+            });
+        }
         Selection::One(candidate) => {
             return Ok(PrefixParse {
                 candidates: vec![*candidate],
@@ -435,8 +444,12 @@ fn resolve_function_call<E: ExpressionParseEnvironment>(
         .copied()
         .filter(|definition| definition.is_list_signature())
         .collect::<Vec<_>>();
-    let (list, list_failure) = select_unique(session, &call, &list, depth, true)?;
+    let (list, list_failure) = select_unique(session, call, &list, depth, true, expected_types)?;
     Ok(match list {
+        Selection::Unresolved(trace) => PrefixParse {
+            candidates: Vec::new(),
+            failure: Some(trace),
+        },
         Selection::One(candidate) => PrefixParse {
             candidates: vec![*candidate],
             failure: None,
@@ -462,7 +475,9 @@ fn rejected_return_failure<E: ExpressionParseEnvironment>(
     expected: Option<&[ExpressionExpectedType]>,
     depth: usize,
 ) -> Result<Option<FailureTrace>, ExpressionParseError> {
-    let Some(expected) = expected.filter(|expected| !expected.is_empty()) else {
+    let Some(expected) =
+        expected.filter(|expected| !expected.is_empty() && session.catalog().conversion_known())
+    else {
         return Ok(None);
     };
     let rejected = definitions
@@ -524,9 +539,11 @@ fn select_unique<E: ExpressionParseEnvironment>(
     definitions: &[&FunctionDefinition],
     depth: usize,
     list_signature: bool,
+    expected: Option<&[ExpressionExpectedType]>,
 ) -> Result<(Selection, Option<FailureTrace>), ExpressionParseError> {
     let mut selected = None;
     let mut failure = None;
+    let mut unresolved = None;
     for definition in definitions {
         session.check_cancelled()?;
         session
@@ -540,7 +557,7 @@ fn select_unique<E: ExpressionParseEnvironment>(
         } else {
             parse_exact_definition(session, call, definition, depth)
         };
-        let parsed = match parsed {
+        let mut parsed = match parsed {
             Ok(parsed) => parsed,
             Err(error) => {
                 session
@@ -552,7 +569,32 @@ fn select_unique<E: ExpressionParseEnvironment>(
                 return Err(error);
             }
         };
-        failure = choose_failure_trace(failure, parsed.failure);
+        // A return conversion can affect overload selection just as an
+        // argument conversion can. Check it before committing any effects.
+        if let (Some(expected), Some(candidate)) = (expected, &parsed.candidate)
+            && !session.return_type_matches(candidate.node.return_type.as_ref(), expected)
+        {
+            let node = &candidate.node;
+            parsed.failure = session
+                .type_mismatch_trace(
+                    node.span.clone(),
+                    node.return_type.as_ref(),
+                    &node.possible_return_types,
+                    node.possible_return_types_state,
+                    expected,
+                )
+                .and_then(|trace| conversion_unknown(&trace));
+            parsed.candidate = None;
+        }
+        if parsed
+            .failure
+            .as_ref()
+            .is_some_and(FailureTrace::conversion_unknown)
+        {
+            unresolved = choose_failure_trace(unresolved, parsed.failure);
+        } else {
+            failure = choose_failure_trace(failure, parsed.failure);
+        }
         let Some(mut candidate) = parsed.candidate else {
             session
                 .defer_expression_candidate(false)
@@ -573,6 +615,11 @@ fn select_unique<E: ExpressionParseEnvironment>(
             continue;
         }
         return Ok((Selection::Ambiguous, failure));
+    }
+    // A viable but unsettled overload prevents a unique choice, including
+    // falling through to a list signature when an exact one might apply.
+    if let Some(trace) = unresolved {
+        return Ok((Selection::Unresolved(trace), None));
     }
     Ok((
         selected.map_or(Selection::None, |candidate| {
@@ -809,11 +856,18 @@ fn build_candidate<E: ExpressionParseEnvironment>(
                     role: crate::FailureFrameRole::TypeExpressionCapture,
                 })
             });
-            failure = choose_failure_trace(failure, parameter_failure);
             let Some(mut nodes) = parsed.nodes else {
+                if parameter_failure
+                    .as_ref()
+                    .is_some_and(FailureTrace::conversion_unknown)
+                {
+                    // Check the remaining arguments for independent failures.
+                    failure = choose_failure_trace(failure, parameter_failure);
+                    continue;
+                }
                 return Ok(DefinitionParse {
                     candidate: None,
-                    failure,
+                    failure: parameter_failure,
                 });
             };
             children.append(&mut nodes);
@@ -828,6 +882,12 @@ fn build_candidate<E: ExpressionParseEnvironment>(
         });
     }
 
+    if failure.is_some() {
+        return Ok(DefinitionParse {
+            candidate: None,
+            failure,
+        });
+    }
     let mut metadata = definition.metadata.clone();
     metadata.insert("function.name".to_owned(), definition.name.clone());
     metadata.insert("function.signature".to_owned(), definition.signature_key());
@@ -894,10 +954,22 @@ fn parse_parameter_value<E: ExpressionParseEnvironment>(
         class_name: parameter.parameter_type.clone(),
         plural: !parameter.single,
     }];
-    let mut parsed =
-        session.parse_prefixes_detailed(range, &[range.end], &expected, true, true, 0, depth)?;
+    let mut parsed = session.parse_argument(range, &expected, depth)?;
     let Some(node) = (!parsed.candidates.is_empty()).then(|| parsed.candidates.remove(0).node)
     else {
+        if let Some(trace) = uncertain_argument(
+            session,
+            range,
+            &expected,
+            parsed.failure.as_ref(),
+            depth,
+            true,
+        )? {
+            return Ok(ParameterParse {
+                nodes: None,
+                failure: Some(trace),
+            });
+        }
         let failure = parsed.failure.or_else(|| {
             let expected = session
                 .catalog()
@@ -934,6 +1006,95 @@ fn parse_parameter_value<E: ExpressionParseEnvironment>(
     })
 }
 
+fn conversion_unknown(trace: &FailureTrace) -> Option<FailureTrace> {
+    let cause = &trace.root_cause().failure;
+    let [PatternFailureReason::TypeMismatch { expected, actual }] = cause.reasons.as_slice() else {
+        return None;
+    };
+    Some(FailureTrace::leaf(PatternFailure {
+        span: cause.span.clone(),
+        reasons: vec![PatternFailureReason::ConversionUnknown {
+            expected: expected.clone(),
+            actual: actual.clone(),
+            list: false,
+        }],
+    }))
+}
+
+pub(crate) fn uncertain_argument<E: ExpressionParseEnvironment>(
+    session: &mut ExpressionSession<'_, E>,
+    range: TextRange,
+    expected: &[ExpressionExpectedType],
+    failure: Option<&FailureTrace>,
+    depth: usize,
+    allow_list: bool,
+) -> Result<Option<FailureTrace>, ExpressionParseError> {
+    if session.catalog().conversion_known()
+        || session.probing_argument
+        || expected.len() != 1
+        || expected[0].class_name.as_str() == "java.lang.Object"
+    {
+        return Ok(None);
+    }
+    if let Some(trace) = failure {
+        if trace.conversion_unknown() || trace.has_semantic_diagnostics() {
+            return Ok(None);
+        }
+        if trace.root_cause().failure.span.local_range == range
+            && let [
+                PatternFailureReason::TypeMismatch {
+                    expected: target, ..
+                },
+            ] = trace.root_cause().failure.reasons.as_slice()
+            && target.len() == 1
+            && target[0] == expected[0].class_name.as_str()
+        {
+            return Ok(conversion_unknown(trace));
+        }
+    }
+
+    // Type parsers can be filtered out before producing a leaf. Probe only
+    // the failed argument, retaining its cardinality. No provisional binding,
+    // guest state or expression receipt can escape the recovery scope.
+    let broad = [ExpressionExpectedType {
+        class_name: ClassName("java.lang.Object".into()),
+        plural: expected[0].plural,
+    }];
+    for candidate in session.probe_argument(range, &broad, depth)? {
+        let mut node = candidate.node;
+        while matches!(node.kind, ExpressionNodeKind::Grouped) && node.children.len() == 1 {
+            node = node.children.remove(0);
+        }
+        // The union of a list's types may include a direct match even though
+        // another element still needs conversion. Keep the element's own span.
+        if !allow_list && is_expression_list(&node) {
+            continue;
+        }
+        let elements = if expected[0].plural {
+            let Some(nodes) = flatten_function_list(node) else {
+                continue;
+            };
+            nodes
+        } else if is_expression_list(&node) {
+            node.children
+        } else {
+            vec![node]
+        };
+        for element in elements {
+            if let Some(trace) = session.type_mismatch_trace(
+                element.span,
+                element.return_type.as_ref(),
+                &element.possible_return_types,
+                element.possible_return_types_state,
+                expected,
+            ) {
+                return Ok(conversion_unknown(&trace));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn flatten_function_list(mut node: ExpressionNode) -> Option<Vec<ExpressionNode>> {
     if !is_expression_list(&node) {
         return Some(vec![node]);
@@ -955,7 +1116,7 @@ fn flatten_function_list(mut node: ExpressionNode) -> Option<Vec<ExpressionNode>
     }
 }
 
-fn is_expression_list(node: &ExpressionNode) -> bool {
+pub(crate) fn is_expression_list(node: &ExpressionNode) -> bool {
     matches!(node.kind, ExpressionNodeKind::List { .. })
         || (matches!(node.kind, ExpressionNodeKind::Grouped)
             && node.children.len() == 1

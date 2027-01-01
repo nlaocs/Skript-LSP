@@ -154,6 +154,8 @@ pub enum NativeFunctionMatch {
     },
     /// A complete call shape failed signature/argument resolution.
     Rejected,
+    /// No binding was adopted; an argument needs unavailable conversion data.
+    Unresolved,
 }
 
 impl EffectMatches {
@@ -360,14 +362,21 @@ fn parse_effect_candidate_range_with_session<E: ExpressionParseEnvironment>(
                 unknown: None,
             });
         }
-        crate::function::FunctionStatementParse::Rejected(failure) => {
+        crate::function::FunctionStatementParse::Unselected(failure) => {
             let span = session.map_range(range)?;
             let source = range
                 .slice(session.source().virtual_source())
                 .ok_or(EffectParseError::InvalidCodeRange { range })?
                 .to_owned();
             return Ok(EffectMatches {
-                native_function: NativeFunctionMatch::Rejected,
+                native_function: if failure
+                    .as_ref()
+                    .is_some_and(crate::FailureTrace::conversion_unknown)
+                {
+                    NativeFunctionMatch::Unresolved
+                } else {
+                    NativeFunctionMatch::Rejected
+                },
                 selected: None,
                 alternatives: Vec::new(),
                 unknown: Some(UnknownEffectNode {

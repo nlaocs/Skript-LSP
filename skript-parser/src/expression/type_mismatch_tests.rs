@@ -836,6 +836,128 @@ fn diagnostic_function(
 }
 
 #[test]
+fn incomplete_conversions_do_not_commit_a_competing_overload() {
+    let incomplete = catalog().clone().with_incomplete_conversions();
+    let uncertain = diagnostic_function("take", Some("java.lang.Number"), None);
+    for list in [false, true] {
+        let mut direct = diagnostic_function("take", Some("java.lang.String"), None);
+        direct.parameters[0].single = !list;
+        for reversed in [false, true] {
+            let mut functions = vec![uncertain.clone(), direct.clone()];
+            if reversed {
+                functions.reverse();
+            }
+            let text = "take(known text)";
+            let source = MappedSource::identity(text);
+            let mut environment = Environment {
+                functions,
+                ..Default::default()
+            };
+            let mut session = ExpressionSession::new(
+                &incomplete,
+                None,
+                &source,
+                &mut environment,
+                Default::default(),
+                Default::default(),
+            );
+            let parsed = crate::function::parse_function_statement(
+                &mut session,
+                TextRange::new(0, text.len()),
+                0,
+            )
+            .unwrap();
+            assert!(
+                matches!(parsed, crate::function::FunctionStatementParse::Unselected(Some(trace)) if trace.conversion_unknown())
+            );
+            assert_eq!(environment.effect_count, 0);
+            assert!(environment.semantic_checkpoints.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_return_conversion_can_prevent_unique_argument_binding() {
+    let catalog = catalog().clone().with_incomplete_conversions();
+    let exact = diagnostic_function("value", Some("java.lang.String"), Some("java.lang.Number"));
+    let mut list = diagnostic_function(
+        "value",
+        Some("java.lang.String"),
+        Some("org.bukkit.Location"),
+    );
+    list.parameters[0].single = false;
+    let text = "value(known text)";
+    let source = MappedSource::identity(text);
+    let mut environment = Environment {
+        functions: vec![exact, list],
+        ..Default::default()
+    };
+    let result = parse_expression(
+        &catalog,
+        ExpressionParseRequest {
+            source: &source,
+            range: TextRange::new(0, text.len()),
+            expected_types: expected_location(),
+            context: Default::default(),
+        },
+        &mut environment,
+        Default::default(),
+    )
+    .unwrap();
+    assert!(result.selected.is_none());
+    assert!(result.failure.unwrap().trace.unwrap().conversion_unknown());
+    assert_eq!(environment.effect_count, 0);
+}
+
+#[test]
+fn unresolved_conversions_preserve_later_argument_errors_and_bound_nested_probes() {
+    let incomplete = catalog().clone().with_incomplete_conversions();
+    let number = diagnostic_function("take", Some("java.lang.Number"), Some("java.lang.Number"));
+    let mut pair = number.clone();
+    let mut second = pair.parameters[0].clone();
+    second.name = "other".into();
+    pair.parameters.push(second);
+    for (text, function) in [
+        ("take(known text, invalid)".to_owned(), pair),
+        (
+            format!("{}invalid{}", "take(".repeat(8), ")".repeat(8)),
+            number,
+        ),
+    ] {
+        let source = MappedSource::identity(text.as_str());
+        let mut environment = Environment {
+            functions: vec![function],
+            ..Default::default()
+        };
+        let mut session = ExpressionSession::new(
+            &incomplete,
+            None,
+            &source,
+            &mut environment,
+            Default::default(),
+            Default::default(),
+        );
+        let parsed = crate::function::parse_function_statement(
+            &mut session,
+            TextRange::new(0, text.len()),
+            0,
+        )
+        .unwrap();
+        let crate::function::FunctionStatementParse::Unselected(Some(trace)) = parsed else {
+            panic!("expected an invalid argument")
+        };
+        assert!(!trace.conversion_unknown());
+        assert_eq!(
+            trace.root_cause().failure.span.local_range.slice(&text),
+            Some("invalid")
+        );
+        assert_eq!(environment.effect_count, 0);
+        assert!(environment.semantic_checkpoints.is_empty());
+        assert!(environment.leaf_calls < 100, "{}", environment.leaf_calls);
+    }
+}
+
+#[test]
 fn type_mismatch_function_returns_use_typed_binding_without_adopting_probe_effects() {
     for text in ["typed(known text)", "(typed(known text))"] {
         let source = MappedSource::identity(text);
