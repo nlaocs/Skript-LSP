@@ -57,7 +57,7 @@ parser-wasm = { path = "../parser-wasm" }
 
 ## WIT contract
 
-WIT packageは`nlaocs:skript-parser-addon@0.51.0`です。`parser-addon` worldはhost serviceを
+WIT packageは`nlaocs:skript-parser-addon@0.52.0`です。`parser-addon` worldはhost serviceを
 importし、guest実装をexportします。ここでいうWIT package versionはRust crateやcomponentの
 versionとは別です。workspaceの両crateは現在`0.1.0`で、CoreLibraryの`component-version`には
 crateの`CARGO_PKG_VERSION`が使われます。
@@ -115,7 +115,7 @@ implicit summary、索引化ClassInfo検索の追加で0.35.0へ、型付きDefa
 nativeの省略根拠とopt-inのincremental subscription manifest追加で0.41.0へ、
 header-local Structure handler契約の追加で0.42.0へ、invocation単位のimmutable Tree access追加で
 0.43.0へ変わりました。source preparationで0.48.0、semantic-transfer exportで0.49.0へ変わりました。
-利用できないマクロ依存関係の表現で 0.50.0 に、静的な登録計画の追加で 0.51.0 になりました。manifest の現在の `abi` 値は 33.0 で、
+利用できないマクロ依存関係の表現で 0.50.0 に、静的な登録計画の追加で 0.51.0 に、式と効果の入力への番号追加で 0.52.0 になりました。manifest の現在の `abi` 値は 34.0 で、
 runtime handshakeとして`major.minor`の完全一致が必要です。
 
 各parse contextは、外側から内側へ並ぶread-onlyなSection stackを公開します。frameではcatalog addonと
@@ -132,7 +132,7 @@ Function情報は不正なhook出力として拒否し、providerのstateをroll
 このWIT/ABI変更ではCoreLibraryと外部componentの再ビルドが必要です。
 WIT 0.40.0で作ったcomponentは、manifestを読む前のinstantiate時に未解決の
 `@0.40.0` host importとして拒否されます。現行WITを使いmanifestだけがABI 22.0の
-componentは、必要なABI 33.0を示すhandshake診断で拒否されます。
+componentは、必要なABI 34.0を示すhandshake診断で拒否されます。
 現行WITとSDKを使って再ビルドしてください。manifestのversion変更だけでは移行できません。
 
 ### WIT 0.41: 省略の根拠と明示的な再利用契約
@@ -221,7 +221,11 @@ Expressionと型付きの子Expressionが一致した後、hostはparse tag、�
 CoreLibraryまたはaddonは実効Java返値型と
 Multiplicityを確定するか、候補をrejectできます。componentはsemantic handlerごとに安定したhandler IDを付け、
 `registered-syntax-handlers`へ1つ以上のtargetを宣言します。targetは`definition`、`registration`、`parser-class`、
-`class-suffix`、`super-class`、`dynamic-handler`のいずれかです。`parser-class`は`kind: Type`だけで使用でき、
+`class-suffix`、`super-class`、`dynamic-handler`のいずれかです。
+生成した式・効果には `inputs` を単独で指定できます。提供元と完全修飾名で定義を特定し、
+パターン番号と原文の組、指定があれば提供元の版を照合します。パターンを絞り込むため、
+登録全体を指定する式の根には使えません。
+`parser-class`は`kind: Type`だけで使用でき、
 SSGが出力した完全一致のparser classへ照合します。複数targetはORとして扱われるため、1つのhandlerで複数のstatic登録とdynamic
 definitionを処理できます。hostはstatic targetを読み込み時に一度だけcatalogへ照合し、解決したdefinitionIdと
 registrationIdを`HostProfile`でcomponentへ渡します。`dynamic-handler`はparse時にdynamic syntax definitionが宣言した

@@ -6,6 +6,7 @@
 #[path = "../../bundled-core/artifact.rs"]
 mod artifact;
 mod component;
+mod generate;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::ffi::OsString;
@@ -140,6 +141,7 @@ const SEMANTIC_STATE_ADDON_B: ComponentSpec = ComponentSpec {
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     match args.next().as_deref().and_then(|arg| arg.to_str()) {
+        Some("generate-inputs") => generate::run(args),
         Some("componentize") => {
             let input = args.next().context("expected input module")?;
             let output = args.next().context("expected output component")?;

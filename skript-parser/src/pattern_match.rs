@@ -3005,36 +3005,12 @@ fn pattern_contains_regex(elements: &[SpannedPatternElement]) -> bool {
 }
 
 fn pattern_capture_indices(elements: &[SpannedPatternElement]) -> HashMap<PatternSpan, usize> {
-    fn collect(
-        elements: &[SpannedPatternElement],
-        next_index: &mut usize,
-        indices: &mut HashMap<PatternSpan, usize>,
-    ) {
-        for element in elements {
-            match &element.value {
-                PatternElement::Regex(_) | PatternElement::TypeExpr(_) => {
-                    indices.insert(element.span, *next_index);
-                    *next_index += 1;
-                }
-                PatternElement::Group(children) | PatternElement::Option(children) => {
-                    collect(children, next_index, indices);
-                }
-                PatternElement::Choice(branches) => {
-                    for branch in branches {
-                        collect(branch, next_index, indices);
-                    }
-                }
-                PatternElement::Literal(_)
-                | PatternElement::ParseTag(_)
-                | PatternElement::ParseMark(_)
-                | PatternElement::Empty => {}
-            }
-        }
-    }
-
     let mut indices = HashMap::new();
-    let mut next_index = 0;
-    collect(elements, &mut next_index, &mut indices);
+    let mut next = 0;
+    syntax_pattern_parser::syntax::visit_captures(elements, &mut |element| {
+        indices.insert(element.span, next);
+        next += 1;
+    });
     indices
 }
 

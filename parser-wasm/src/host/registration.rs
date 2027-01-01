@@ -56,6 +56,9 @@ pub(super) fn matches_target(
         return false;
     }
     match target {
+        Target::Inputs(family) => syntax.common().is_some_and(|row| {
+            row.addon.name == family.provider && row.element_class.as_str() == family.element_class
+        }),
         Target::Definition(id) => syntax.definition_id().as_str() == id,
         Target::Registration(id) => syntax.registration_id().as_str() == id,
         Target::ClassSuffix(suffix) => suffix_matches(syntax, kind, suffix, core),
@@ -64,6 +67,53 @@ pub(super) fn matches_target(
         }
         Target::SuperClass(name) => syntax_super_class(syntax).is_some_and(|c| c.as_str() == name),
         Target::DynamicHandler(_) => false,
+    }
+}
+
+pub(super) fn accepts_pattern(
+    entry: &ComponentEntry,
+    id: &str,
+    handler: &Declaration,
+    index: Option<u64>,
+    source: Option<&str>,
+) -> bool {
+    let [Target::Inputs(family)] = handler.targets.as_slice() else {
+        return true;
+    };
+    let version = if family.patterns.iter().any(|p| p.provider_version.is_some()) {
+        let Some(catalog) = entry.store.data().catalog.as_deref() else {
+            return false;
+        };
+        let Some(row) = catalog
+            .syntax_by_registration_id(id)
+            .into_iter()
+            .next()
+            .and_then(|s| s.common())
+        else {
+            return false;
+        };
+        Some(row.addon.version.as_str())
+    } else {
+        None
+    };
+    pattern_matches(handler, index, source, version)
+}
+
+fn pattern_matches(
+    handler: &Declaration,
+    index: Option<u64>,
+    source: Option<&str>,
+    version: Option<&str>,
+) -> bool {
+    match handler.targets.as_slice() {
+        [Target::Inputs(family)] => family.patterns.iter().any(|p| {
+            Some(p.index) == index
+                && Some(p.source.as_str()) == source
+                && p.provider_version
+                    .as_deref()
+                    .is_none_or(|v| Some(v) == version)
+        }),
+        _ => true,
     }
 }
 
@@ -79,7 +129,12 @@ fn eligible(syntax: &Syntax, handler: &Declaration, rule: &BindingRule) -> bool 
             .as_ref()
             .is_none_or(|v| common.addon.version == *v)
         && common.patterns.iter().enumerate().any(|(index, pattern)| {
-            (handler.pattern_indices.is_empty()
+            pattern_matches(
+                handler,
+                Some(index as u64),
+                Some(&pattern.source),
+                Some(&common.addon.version),
+            ) && (handler.pattern_indices.is_empty()
                 || handler.pattern_indices.contains(&(index as u64)))
                 && (handler.pattern_sources.is_empty()
                     || handler.pattern_sources.contains(&pattern.source))
@@ -141,6 +196,13 @@ fn select(
         {
             return Err(format!("ambiguous suffix {suffix}: {candidates:?}"));
         }
+    }
+    if matches!(handler.targets.as_slice(), [Target::Inputs(_)]) && binding.definition_ids.len() > 1
+    {
+        return Err(format!(
+            "ambiguous input definitions: {:?}",
+            binding.definition_ids
+        ));
     }
     if binding.registration_ids.is_empty() {
         return Err(format!(
@@ -261,10 +323,38 @@ pub(super) fn prepare(
         validate_manifest_catalog_bindings(manifest, catalog)?;
     }
     let Some(plan) = manifest.binding_plan.as_ref() else {
-        return Ok(RegistrationReport {
-            active: resolve_registered_handler_bindings(manifest, catalog),
-            excluded: BTreeMap::new(),
-        });
+        // Aggregate hooks still own their subscription. A generated handler
+        // inside one must use the same selection rules as a dedicated hook.
+        let mut active = resolve_registered_handler_bindings(manifest, catalog);
+        let mut excluded = BTreeMap::new();
+        for (handler, binding) in manifest.registered_syntax_handlers.iter().zip(&mut active) {
+            if !matches!(handler.targets.as_slice(), [Target::Inputs(_)]) {
+                continue;
+            }
+            let rule = BindingRule {
+                handler_id: handler.handler_id.clone(),
+                provider: None,
+                provider_version: None,
+                required: false,
+                duplicate: false,
+            };
+            match select(
+                handler,
+                &rule,
+                catalog,
+                manifest.component_id == CORE_LIBRARY_COMPONENT_ID,
+            ) {
+                Ok(selected) => *binding = selected,
+                Err(reason) => {
+                    excluded.insert(handler.handler_id.clone(), reason);
+                }
+            }
+        }
+        active.retain(|entry| !excluded.contains_key(&entry.handler_id));
+        manifest
+            .registered_syntax_handlers
+            .retain(|h| !excluded.contains_key(&h.handler_id));
+        return Ok(RegistrationReport { active, excluded });
     };
     for handler in &manifest.registered_syntax_handlers {
         if !manifest.subscriptions.iter().any(|s| {
@@ -329,6 +419,15 @@ pub(super) fn accepts(entry: &ComponentEntry, id: &str, payload: &HookPayload) -
         _ => return false,
     };
     if !registered_handler_target_matches(entry, h, definition, registration, None) {
+        return false;
+    }
+    if !accepts_pattern(
+        entry,
+        registration,
+        h,
+        payload_pattern_index(payload),
+        payload_pattern_source(payload),
+    ) {
         return false;
     }
     let tags = payload_tags(payload).unwrap_or_default();

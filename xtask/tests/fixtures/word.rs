@@ -87,6 +87,9 @@ impl hooks::Guest for Word {
         if input.context.syntax_context != 7
             || request.parser_id != "fixture.word"
             || !request.expected_types.is_empty()
+            || !request.options.iter().any(|o| {
+                o.key == "fixture/key" && o.value == "unchanged" && o.owner_component_id.is_none()
+            })
             || request.span.virtual_range.start != 6
             || request.span.virtual_range.end != 6 + request.input.len() as u64
             || request.span.origins.len() != 1

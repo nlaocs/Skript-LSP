@@ -140,13 +140,30 @@ def variants(guest, sdk, tool, out):
     # Only the isolated test copy advertises an incompatible runtime ABI.
     contract = sdk / "src/contract.rs"
     saved = contract.read_bytes()
-    version = b"AbiVersion::new(33, 0)"
+    version = b"AbiVersion::new(34, 0)"
     assert saved.count(version) == 1
     try:
-        contract.write_bytes(saved.replace(version, b"AbiVersion::new(34, 0)"))
+        contract.write_bytes(saved.replace(version, b"AbiVersion::new(35, 0)"))
         build(guest, GUEST, tool, out / "abi.wasm")
     finally:
         contract.write_bytes(saved)
+
+
+def named_guest(guest, tool, out, renamed):
+    # Invoke a standalone generator. Only the declaration, snapshots and tool
+    # are needed to produce the Rust source, not the Core crate or its WIT.
+    root = Path(__file__).resolve().parents[2]
+    inputs = root / "parser-wasm/tests/data/type-parser-versions"
+    declaration = shutil.copy2(root / "core-library/src/effects/change.json", guest)
+    generated = guest / "src/change.rs"
+    run(guest, tool, "generate-inputs", declaration, generated,
+        inputs / "skript-2.15.4", inputs / "skript-2.6.4-mc-1.12.2")
+    assert generated.read_text(encoding="utf-8") == (
+        root / "core-library/src/effects/change.rs").read_text(encoding="utf-8")
+    source = (Path(__file__).parent / "fixtures/named.rs").read_text(encoding="utf-8")
+    if not renamed:
+        source = "use skript_addon_sdk as sdk;\n" + source
+    build(guest, source, tool, out / ("named-alias.wasm" if renamed else "named.wasm"))
 
 
 def registered_guests(guest, tool, out):
@@ -205,6 +222,7 @@ def main(archive, executable, out):
         guest = project(folder, dependency)
         source = GUEST if name == "renamed" else GUEST.replace("sdk::", "skript_addon_sdk::")
         build(guest, source, tool, out / f"{name}.wasm")
+        named_guest(guest, tool, out, name == "renamed")
         check_dependencies(guest, sdk, "sdk" if name == "renamed" else "skript-addon-sdk")
         if name == "renamed":
             variants(guest, sdk, tool, out)

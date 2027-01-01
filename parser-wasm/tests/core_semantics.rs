@@ -78,6 +78,7 @@ impl Fixture {
                     .into_iter()
                     .map(|value| {
                         EffectCapture::Regex(EffectRegexCapture {
+                            capture_index: 0,
                             pattern_span: TextRange { start: 0, end: 1 },
                             value: value.to_owned(),
                             span: span(),

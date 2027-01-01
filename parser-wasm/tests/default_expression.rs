@@ -144,6 +144,10 @@ static CATALOG: LazyLock<Arc<Catalog>> = LazyLock::new(|| {
         source,
     );
     syntaxes.push(Syntax::Effect(effect));
+    fixture_catalog(source, classes, syntaxes)
+});
+
+fn fixture_catalog(source: &Catalog, classes: Vec<Class>, syntaxes: Vec<Syntax>) -> Arc<Catalog> {
     Arc::new(
         Catalog::new(CatalogParts {
             syntaxes,
@@ -164,7 +168,7 @@ static CATALOG: LazyLock<Arc<Catalog>> = LazyLock::new(|| {
         })
         .with_unchecked_source(source.source().cloned().expect("snapshot source identity")),
     )
-});
+}
 
 fn configure_common(common: &mut CommonSyntax, id: &str, patterns: &[&str], catalog: &Catalog) {
     common.definition_id = DefinitionId(id.strip_suffix(":0").unwrap_or(id).to_owned());
@@ -606,6 +610,50 @@ fn addon_can_resolve_its_own_type_through_an_exact_registration() {
 }
 
 #[test]
+fn skipped_nonnullable_slot_is_unresolved_before_default_dispatch() {
+    use skript_parser::{
+        MatchInput, NoopPatternMatchHooks, PatternMatcherConfig, PatternOmissionKind,
+        RejectTypeExpressions, catalog_pattern_candidates, match_pattern_candidates,
+    };
+
+    let text = "fixture default";
+    let source = MappedSource::identity(text);
+    let candidates = catalog_pattern_candidates(&CATALOG, syntaxes::SyntaxKind::Expression);
+    // Inspect the match before expression parsing supplies the implicit child.
+    let selected = match_pattern_candidates(
+        MatchInput::from_source(&source, TextRange::new(0, text.len())).unwrap(),
+        &candidates,
+        &mut RejectTypeExpressions,
+        &mut NoopPatternMatchHooks,
+        PatternMatcherConfig::default(),
+    )
+    .unwrap()
+    .selected
+    .expect("the optional suffix can be skipped");
+    assert_eq!(selected.registration_id, EXPRESSION_ID);
+    assert_eq!(selected.pattern_index, 0);
+    let [
+        PatternCapture::TypeExpression {
+            capture_index: 0,
+            expression,
+            state: TypeCaptureState::Omitted,
+            omission: Some(omission),
+            resolution_id: None,
+            value,
+            span,
+            ..
+        },
+    ] = selected.matched.captures.as_slice()
+    else {
+        panic!("expected a single unresolved omission")
+    };
+    assert!(!expression.nullable);
+    assert_eq!(omission.kind, PatternOmissionKind::SkippedOption);
+    assert!(value.is_empty());
+    assert_eq!(span.local_range, TextRange::new(15, 15));
+}
+
+#[test]
 fn explicit_and_nullable_captures_never_invoke_default_providers() {
     let mut host = host(&[ADDON_A, ADDON_B]);
     for (revision, source, state, children) in [
@@ -616,7 +664,40 @@ fn explicit_and_nullable_captures_never_invoke_default_providers() {
         let result = parse(&mut host, &transaction, source, "trap", revision);
         let root = selected(&result);
         assert_eq!(root.children.len(), children);
-        assert!(root.captures.iter().any(|capture| matches!(capture, PatternCapture::TypeExpression { state: actual, .. } if *actual == state)));
+        let [
+            PatternCapture::TypeExpression {
+                capture_index: 0,
+                state: actual,
+                value,
+                span,
+                ..
+            },
+        ] = root.captures.as_slice()
+        else {
+            panic!("expected a single number slot")
+        };
+        assert_eq!(*actual, state);
+        let mut parsed = root.parsed_capture_refs();
+        if state == TypeCaptureState::Explicit {
+            let slot = parsed.next().expect("explicit number");
+            assert_eq!(slot.capture_index(), 0);
+            assert_eq!(value, "42");
+            assert_eq!(span.local_range, TextRange::new(22, 24));
+            assert_eq!(slot.span(), span);
+            assert!(!span.mapped.origins.is_empty());
+            assert!(
+                span.mapped
+                    .origins
+                    .iter()
+                    .all(|origin| origin.kind == OriginKind::Exact)
+            );
+            let summary = slot.summary().unwrap();
+            assert!(summary.default_expression.is_none());
+            assert!(summary.return_type.is_some());
+            assert_eq!(summary.return_type, child(&result).return_type);
+            assert_eq!(summary.multiplicity, Some(Multiplicity::Single));
+        }
+        assert!(parsed.next().is_none());
         assert!(default_calls(&result).is_empty());
         assert_eq!(write_count(&transaction), 0);
         assert_eq!(
@@ -626,6 +707,137 @@ fn explicit_and_nullable_captures_never_invoke_default_providers() {
             Some("0")
         );
         transaction.cancel().unwrap();
+    }
+}
+
+fn ternary_catalog(source: &Catalog, route: bool) -> Arc<Catalog> {
+    let mut syntaxes: Vec<_> = source
+        .syntaxes()
+        .iter()
+        .filter(|syntax| matches!(syntax, Syntax::Type(_)))
+        .cloned()
+        .collect();
+    let mut ternary = source
+        .expressions()
+        .find(|item| {
+            item.common.element_class.as_str() == "ch.njol.skript.expressions.ExprTernary"
+                && item.common.addon.name == "Skript"
+        })
+        .expect("snapshot ternary")
+        .clone();
+    assert_eq!(
+        ternary.common.patterns[0].source,
+        "%objects% if <.+>[,] (otherwise|else) %objects%"
+    );
+    if !route {
+        // A static, unbound control retains the original parsed pattern.
+        ternary.common.element_class = ClassName("fixture.Unrouted".to_owned());
+        ternary.common.addon.name = "FixtureAddon".to_owned();
+        ternary.common.definition_id = DefinitionId("expression:fixture.unrouted".to_owned());
+        ternary.common.registration_id = RegistrationId("expression:fixture.unrouted:0".to_owned());
+        ternary.return_type = Some(ClassName("java.lang.Object".to_owned()));
+        ternary.return_type_state = ReturnTypeState::Static;
+        ternary.return_type_multiplicity = Some(Multiplicity::Single);
+        ternary.return_type_multiplicity_state = ResolutionState::Resolved;
+    }
+    syntaxes.push(Syntax::Expression(ternary));
+    // Keep the condition grammar independent of each snapshot's boolean syntax.
+    let mut condition = source.conditions().next().unwrap().clone();
+    configure_common(
+        &mut condition.common,
+        "condition:fixture.boolean:0",
+        &["true"],
+        source,
+    );
+    syntaxes.push(Syntax::Condition(condition));
+    fixture_catalog(source, source.classes().to_vec(), syntaxes)
+}
+
+#[test]
+fn ternary_keeps_the_last_expression_at_slot_two_with_or_without_a_condition_route() {
+    let text = "1 if true else 2";
+    for (version, directory) in [
+        ("2.6.4", "skript-2.6.4-mc-1.12.2"),
+        ("2.15.4", "skript-2.15.4"),
+    ] {
+        let snapshot = ssg::load(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/type-parser-versions")
+                .join(directory),
+        )
+        .unwrap();
+        for route in [false, true] {
+            let mut host = ParserHost::new(
+                CORE_LIBRARY,
+                HostConfig {
+                    syntax_catalog: Some(ternary_catalog(snapshot.catalog(), route)),
+                    runtime_profile: RuntimeProfile {
+                        skript_version: Some(version.to_owned()),
+                        ..RuntimeProfile::default()
+                    },
+                    ..HostConfig::default()
+                },
+            )
+            .unwrap();
+            let transaction = begin(&host, 1);
+            let result = parse(&mut host, &transaction, text, "trap", 1);
+            let root = selected(&result);
+            assert!(matches!(
+                root.kind,
+                ExpressionNodeKind::Registered {
+                    pattern_index: 0,
+                    ..
+                }
+            ));
+            assert_eq!(root.captures.len(), 3);
+            let mut parsed = root.parsed_capture_refs();
+            for (index, raw, start, end) in [(0, "1", 0, 1), (1, "true", 5, 9), (2, "2", 15, 16)] {
+                let capture = &root.captures[index];
+                assert_eq!(capture.capture_index(), index);
+                let (value, span) = match capture {
+                    PatternCapture::TypeExpression {
+                        expression,
+                        state,
+                        value,
+                        span,
+                        ..
+                    } => {
+                        assert_ne!(index, 1);
+                        assert_eq!(*state, TypeCaptureState::Explicit);
+                        assert_eq!(expression.alternatives.len(), 1);
+                        assert_eq!(expression.alternatives[0].name, "object");
+                        assert!(expression.alternatives[0].plural);
+                        (value, span)
+                    }
+                    PatternCapture::Regex { value, span, .. } => {
+                        assert_eq!(index, 1);
+                        (value, span)
+                    }
+                };
+                assert_eq!(value, raw);
+                assert_eq!(span.local_range, TextRange::new(start, end));
+                if index == 1 && !route {
+                    continue;
+                }
+                let child = parsed.next().expect("parsed slot");
+                assert_eq!(child.capture_index(), index);
+                assert_eq!(child.span(), span);
+                let summary = child.summary().unwrap();
+                if index == 1 {
+                    assert_eq!(child.binding_parser_id(), "host.condition");
+                    assert_eq!(summary.kind, "condition");
+                    assert!(summary.return_type.is_none());
+                    assert!(summary.multiplicity.is_none());
+                } else {
+                    assert_eq!(child.binding_parser_id(), "host.expression");
+                    let actual = summary.return_type.as_ref().expect("typed numeric child");
+                    assert_ne!(actual.as_str(), "java.lang.Object");
+                    assert_eq!(summary.multiplicity, Some(Multiplicity::Single));
+                }
+            }
+            assert!(parsed.next().is_none());
+            transaction.cancel().unwrap();
+        }
     }
 }
 

@@ -165,4 +165,20 @@ cargo test --locked -p parser-wasm --lib registration_matrix:: -- --nocapture
 
 The script also builds [static syntax handlers](tests/fixtures/syntax.rs). The host
 tests check actual callbacks and completion routes during catalog replacement,
-initialization failure and retry. They require WIT 0.51.0 and ABI 33.0.
+initialization failure and retry. They require WIT 0.52.0 and ABI 34.0.
+
+The [named input example](tests/fixtures/named.rs) is compiled against both
+dependency names. To reproduce the generated Core source, use:
+
+```sh
+base=parser-wasm/tests/data/type-parser-versions
+cargo run --locked -p xtask -- generate-inputs core-library/src/effects/change.json core-library/src/effects/change.rs "$base/skript-2.15.4" "$base/skript-2.6.4-mc-1.12.2"
+cargo test --locked -p parser-wasm --lib -- probe_routes:: a_changed_shape --ignored --nocapture
+```
+
+For the full document comparison, also set `SKRIPT_CHANGE_CURRENT` and
+`SKRIPT_CHANGE_LEGACY` to standard schema 7 snapshots of Skript 2.15.4 and
+2.6.4, respectively. Run
+`cargo test --locked -p parser-wasm --lib change_inputs:: -- --include-ignored --nocapture --test-threads=1`.
+See the [SDK guide](../skript-addon-sdk/README.md#reading-parsed-children)
+for field kinds and the distinction between fixed and conditional requests.

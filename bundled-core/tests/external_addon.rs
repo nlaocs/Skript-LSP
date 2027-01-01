@@ -73,7 +73,7 @@ fn external_addons_initialize_and_recover_after_rejection() {
         fs::read(dir.join(file)).unwrap_or_else(|e| panic!("cannot read {file} ({e})"))
     };
     let capabilities = host_capabilities();
-    assert_eq!(ABI_VERSION, AbiVersion::new(33, 0));
+    assert_eq!(ABI_VERSION, AbiVersion::new(34, 0));
     assert!(capabilities.iter().all(|c| c.id != "example.absent"));
     let effect_versions: Vec<_> = capabilities
         .iter()
@@ -126,7 +126,7 @@ fn external_addons_initialize_and_recover_after_rejection() {
             "abi.wasm",
             CompatibilityError::AbiVersionMismatch {
                 expected: ABI_VERSION,
-                actual: AbiVersion::new(34, 0),
+                actual: AbiVersion::new(35, 0),
             },
         ),
     ] {

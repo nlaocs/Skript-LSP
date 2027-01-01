@@ -59,6 +59,10 @@ fn fresh(environment: Environment) -> ParserHost {
             syntaxes.push(Syntax::Expression(foreign));
         }
     }
+    with_rows(source, syntaxes)
+}
+
+pub(super) fn with_rows(source: &Catalog, syntaxes: Vec<Syntax>) -> ParserHost {
     // Only the semantic catalog changes. Keep the original source available
     // for Core's language and type lookups, without modifying snapshot files.
     let catalog = Catalog::new(CatalogParts {
@@ -82,7 +86,7 @@ fn fresh(environment: Environment) -> ParserHost {
     change_control::start(Arc::new(catalog))
 }
 
-fn load(host: &mut ParserHost, file: &str) -> Result<ComponentInfo, HostError> {
+pub(super) fn load(host: &mut ParserHost, file: &str) -> Result<ComponentInfo, HostError> {
     let directory = PathBuf::from(env::var_os("SKRIPT_GUEST_DIR").unwrap());
     let bytes = fs::read(directory.join(file)).unwrap_or_else(|err| panic!("{file}: {err}"));
     let previous = host.completion_type_certificate();

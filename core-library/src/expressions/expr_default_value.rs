@@ -121,6 +121,7 @@ mod tests {
     ) -> RegisteredExpressionPayload {
         let range = TextRange { start: 0, end: 1 };
         RegisteredExpressionPayload {
+            captures: Vec::new(),
             context: crate::nlaocs::skript_parser_addon::types::ParseContext {
                 syntax_context: 0,
                 event_classes: Vec::new(),

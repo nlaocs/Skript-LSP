@@ -1,0 +1,18 @@
+{
+  "name": "Change",
+  "provider": "Skript",
+  "class": "ch.njol.skript.effects.EffChange",
+  "kind": "Effect",
+  "fields": { "changed": "expression", "changer": "expression?" },
+  "patterns": [
+    {"index": 0, "action": "add", "roles": ["changer", "changed"], "sources": ["(add|give) %objects% to %~objects%"]},
+    {"index": 1, "action": "add", "roles": ["changed", "changer"], "sources": ["increase %~objects% by %objects%"]},
+    {"index": 2, "action": "add", "roles": ["changed", "changer"], "sources": ["give %~objects% %objects%"]},
+    {"index": 3, "action": "set", "roles": ["changed", "changer"], "sources": ["set %~objects% to %objects%"]},
+    {"index": 4, "action": "remove-all", "roles": ["changer", "changed"], "sources": ["remove (all|every) %objects% from %~objects%"]},
+    {"index": 5, "action": "remove", "roles": ["changer", "changed"], "sources": ["(remove|subtract) %objects% from %~objects%"]},
+    {"index": 6, "action": "remove", "roles": ["changed", "changer"], "sources": ["(reduce|decrease) %~objects% by %objects%", "reduce %~objects% by %objects%"]},
+    {"index": 7, "action": "delete", "roles": ["changed"], "sources": ["(delete|clear) %~objects%"]},
+    {"index": 8, "action": "reset", "roles": ["changed"], "sources": ["reset %~objects%"]}
+  ]
+}

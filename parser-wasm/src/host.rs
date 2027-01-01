@@ -18,6 +18,7 @@ pub use addon_data::{AddonDataPin, AddonDataSource};
 mod ast_tree;
 #[cfg(test)]
 mod cancellation_tests;
+mod capture_requests;
 #[cfg(test)]
 mod capture_view_tests;
 #[cfg(test)]
@@ -5149,8 +5150,22 @@ impl ExpressionParseEnvironment for WasmExpressionEnvironment<'_> {
         &self,
         syntax: RegisteredSyntaxIdentity<'_>,
     ) -> Result<Vec<RegisteredCaptureBinding>, String> {
-        registered_capture_bindings(&self.hooks.host.components, syntax,
-            self.hooks.host.config.syntax_catalog.as_deref())
+        registered_capture_bindings(
+            &self.hooks.host.components,
+            syntax,
+            self.hooks.host.config.syntax_catalog.as_deref(),
+        )
+    }
+
+    fn parse_registered_capture(
+        &mut self,
+        binding: &RegisteredCaptureBinding,
+        input: &str,
+        span: &skript_parser::MatchSpan,
+        context: &ExpressionParseContext,
+        usage: &mut skript_parser::CaptureRequestUsage,
+    ) -> Result<skript_parser::ParsedCaptureResult, String> {
+        capture_requests::execute(&mut self.hooks, binding, input, span, context, usage)
     }
 
     fn resolve_registered_expression(
@@ -5249,6 +5264,15 @@ impl ExpressionParseEnvironment for WasmExpressionEnvironment<'_> {
                 PossibleReturnTypesState::Unresolved => WitPossibleReturnTypesState::Unresolved,
             },
             regex_captures,
+            captures: captures_to_wit(
+                request.captures,
+                self.hooks
+                    .host
+                    .config
+                    .syntax_catalog
+                    .as_deref()
+                    .ok_or("registered expression requires a syntax catalog")?,
+            ),
             tags: request
                 .tags
                 .iter()
@@ -5272,7 +5296,14 @@ impl ExpressionParseEnvironment for WasmExpressionEnvironment<'_> {
             parsed_captures: request
                 .parsed_captures
                 .iter()
-                .map(|capture| parsed_capture_to_wit(capture, request.input))
+                .map(|capture| {
+                    parsed_input_to_wit(
+                        capture,
+                        request.input,
+                        request.captures,
+                        self.hooks.host.config.syntax_catalog.as_deref(),
+                    )
+                })
                 .collect(),
             common_child_return_type: common_child_return_type(
                 request.children,
@@ -6831,6 +6862,47 @@ struct EffectHookPayloadView<'a> {
     catalog: &'a Catalog,
 }
 
+// A request constrains the child independently of the selected return type.
+// Public capture requests currently carry no expected expression types.
+fn parsed_input_to_wit(
+    capture: &ParserParsedCapture,
+    input: &str,
+    raw: &[PatternCapture],
+    catalog: Option<&Catalog>,
+) -> WitParsedCapture {
+    let mut child = parsed_capture_to_wit(capture, input);
+    child.expected_types = match raw
+        .iter()
+        .find(|c| c.capture_index() == capture.capture_index)
+    {
+        Some(PatternCapture::TypeExpression { expression, .. }) => expression
+            .alternatives
+            .iter()
+            .filter_map(|a| {
+                let ty = catalog?.type_by_code_name(&a.name)?;
+                Some(WitExpressionExpectedType {
+                    class_name: ty.original_class.as_str().into(),
+                    plural: a.plural,
+                })
+            })
+            .collect(),
+        Some(PatternCapture::Regex { .. })
+            if capture.binding.parser_id == skript_parser::HOST_EXPRESSION_PARSER_ID =>
+        {
+            skript_parser::capture_expression_expected_types(&capture.binding)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|ty| WitExpressionExpectedType {
+                    class_name: ty.class_name.as_str().into(),
+                    plural: ty.plural,
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    child
+}
+
 fn parsed_capture_to_wit(capture: &ParserParsedCapture, input: &str) -> WitParsedCapture {
     WitParsedCapture {
         capture_index: u64::try_from(capture.capture_index).unwrap_or(u64::MAX),
@@ -6980,6 +7052,50 @@ fn effect_near_match_to_wit(candidate: &EffectCandidateFailure) -> WitEffectNear
     }
 }
 
+fn captures_to_wit(captures: &[PatternCapture], catalog: &Catalog) -> Vec<WitEffectCapture> {
+    captures
+        .iter()
+        .map(|capture| match capture {
+            PatternCapture::Regex {
+                pattern_span,
+                value,
+                span,
+                ..
+            } => WitEffectCapture::Regex(WitEffectRegexCapture {
+                capture_index: capture.capture_index() as u64,
+                pattern_span: WitTextRange {
+                    start: pattern_span.start as u64,
+                    end: pattern_span.end as u64,
+                },
+                value: value.clone(),
+                span: mapped_span_to_wit(span.mapped.clone()),
+            }),
+            PatternCapture::TypeExpression {
+                pattern_span,
+                expression,
+                value,
+                span,
+                alternative_index,
+                resolution_id,
+                state,
+                ..
+            } => WitEffectCapture::Expression(WitEffectExpressionCapture {
+                capture_index: capture.capture_index() as u64,
+                state: default_expression::capture_state(*state),
+                pattern_span: WitTextRange {
+                    start: pattern_span.start as u64,
+                    end: pattern_span.end as u64,
+                },
+                expression: expression.display_with(catalog.plural_rules()).to_string(),
+                value: value.clone(),
+                span: mapped_span_to_wit(span.mapped.clone()),
+                alternative_index: alternative_index.map(|index| index as u64),
+                resolution_id: resolution_id.clone(),
+            }),
+        })
+        .collect()
+}
+
 fn effect_candidate_to_wit(
     candidate: &EffectCandidate,
     catalog: &Catalog,
@@ -7004,48 +7120,7 @@ fn effect_candidate_to_wit(
         pattern_index: u64::try_from(candidate.matched.pattern_index).unwrap_or(u64::MAX),
         pattern: candidate.matched.pattern.clone(),
         span: mapped_span_to_wit(candidate.matched.matched.span.mapped.clone()),
-        captures: candidate
-            .matched
-            .matched
-            .captures
-            .iter()
-            .map(|capture| match capture {
-                PatternCapture::Regex {
-                    pattern_span,
-                    value,
-                    span,
-                    ..
-                } => WitEffectCapture::Regex(WitEffectRegexCapture {
-                    pattern_span: WitTextRange {
-                        start: pattern_span.start as u64,
-                        end: pattern_span.end as u64,
-                    },
-                    value: value.clone(),
-                    span: mapped_span_to_wit(span.mapped.clone()),
-                }),
-                PatternCapture::TypeExpression {
-                    pattern_span,
-                    expression,
-                    value,
-                    span,
-                    alternative_index,
-                    resolution_id,
-                    state,
-                    ..
-                } => WitEffectCapture::Expression(WitEffectExpressionCapture {
-                    state: default_expression::capture_state(*state),
-                    pattern_span: WitTextRange {
-                        start: pattern_span.start as u64,
-                        end: pattern_span.end as u64,
-                    },
-                    expression: expression.display_with(catalog.plural_rules()).to_string(),
-                    value: value.clone(),
-                    span: mapped_span_to_wit(span.mapped.clone()),
-                    alternative_index: alternative_index.map(|index| index as u64),
-                    resolution_id: resolution_id.clone(),
-                }),
-            })
-            .collect(),
+        captures: captures_to_wit(&candidate.matched.matched.captures, catalog),
         tags: candidate
             .matched
             .matched
@@ -7083,7 +7158,12 @@ fn effect_candidate_to_wit(
             .parsed_captures
             .iter()
             .map(|capture| {
-                let mut value = parsed_capture_to_wit(capture, input);
+                let mut value = parsed_input_to_wit(
+                    capture,
+                    input,
+                    &candidate.matched.matched.captures,
+                    Some(catalog),
+                );
                 if let Some(summary) = &mut value.summary {
                     summary.metadata.retain(|m| m.key != semantic_proof::value_facts::INPUT);
                     if let (Some(registry), Some(skript_parser::ParsedCaptureValue::Expression(expression))) = (receipts, &capture.result.value)
@@ -7418,12 +7498,14 @@ fn same_effect_captures(left: &[WitEffectCapture], right: &[WitEffectCapture]) -
             .zip(right)
             .all(|(left, right)| match (left, right) {
                 (WitEffectCapture::Regex(left), WitEffectCapture::Regex(right)) => {
-                    same_wit_range(&left.pattern_span, &right.pattern_span)
+                    left.capture_index == right.capture_index
+                        && same_wit_range(&left.pattern_span, &right.pattern_span)
                         && left.value == right.value
                         && same_mapped_span(&left.span, &right.span)
                 }
                 (WitEffectCapture::Expression(left), WitEffectCapture::Expression(right)) => {
-                    left.state == right.state
+                    left.capture_index == right.capture_index
+                        && left.state == right.state
                         && same_wit_range(&left.pattern_span, &right.pattern_span)
                         && left.expression == right.expression
                         && left.value == right.value
@@ -9022,6 +9104,7 @@ fn same_registered_expression_identity(
         && left.possible_return_types == right.possible_return_types
         && left.possible_return_types_state == right.possible_return_types_state
         && left.time == right.time
+        && same_effect_captures(&left.captures, &right.captures)
         && left.regex_captures == right.regex_captures
         && left.tags.len() == right.tags.len()
         && left
@@ -9288,6 +9371,15 @@ fn registered_handler_matches(
     {
         return false;
     }
+    if !registration::accepts_pattern(
+        component,
+        syntax.registration_id,
+        handler,
+        syntax.pattern_index.map(|i| i as u64),
+        syntax.pattern_source,
+    ) {
+        return false;
+    }
     if !handler.pattern_indices.is_empty()
         && !syntax.pattern_index.is_some_and(|index| {
             handler
@@ -9376,7 +9468,8 @@ fn registered_handler_target_matches(
                         .any(|id| id == registration_id)
                 })
         }
-        RegisteredSyntaxHandlerTarget::ParserClass(_)
+        RegisteredSyntaxHandlerTarget::Inputs(_)
+        | RegisteredSyntaxHandlerTarget::ParserClass(_)
         | RegisteredSyntaxHandlerTarget::ClassSuffix(_)
         | RegisteredSyntaxHandlerTarget::SuperClass(_) => binding.is_some_and(|binding| {
             binding
@@ -12595,7 +12688,12 @@ impl ParserHost {
             skript_parser::HOST_EFFECT_PARSER_ID => {
                 self.execute_effect_parse_request(transaction, context, request)
             }
-            _ => self.execute_addon_parse_request(transaction, context, request),
+            _ => self.execute_addon_parse_request(
+                transaction,
+                context,
+                request,
+                component_index.is_none(),
+            ),
         }
     }
 
@@ -12838,6 +12936,7 @@ impl ParserHost {
         transaction: &ParseTransaction,
         context: &InvocationContext,
         request: &ParseRequest,
+        single_capture: bool,
     ) -> Result<ExecutedParseResult, HostError> {
         let mut result = self.dispatch_with_transaction(
             transaction,
@@ -12883,7 +12982,20 @@ impl ParserHost {
             .parse_results
             .pop()
             .expect("length was checked");
-        if let Err(error) = validate_parse_result(request, &parsed) {
+        let validated = validate_parse_result(request, &parsed).and_then(|()| {
+            if single_capture
+                && parsed.status == WitParseResultStatus::Success
+                && !matches!(parsed.roots.as_slice(), [id] if parsed.nodes.iter().any(|node|
+                        node.node_id == *id && node.status == WitParseResultStatus::Success))
+            {
+                return Err(HostError::InvalidParseResult {
+                    parser_id: request.parser_id.clone(),
+                    message: "a successful capture requires one successful root".into(),
+                });
+            }
+            Ok(())
+        });
+        if let Err(error) = validated {
             let call = result.calls.last().expect("handled parser has a call");
             let failure = ComponentFailure {
                 affected_span: Some(request.span.clone()),
@@ -14831,6 +14943,26 @@ fn validate_manifest(
         let mut target_descriptions = Vec::with_capacity(handler.targets.len());
         for target in &handler.targets {
             let (target_kind, target_value) = match target {
+                RegisteredSyntaxHandlerTarget::Inputs(family) => {
+                    let mut pairs = BTreeSet::new();
+                    if handler.targets.len() != 1
+                        || !matches!(handler.kind, SyntaxKind::Expression | SyntaxKind::Effect)
+                        || family.provider.trim().is_empty()
+                        || family.patterns.is_empty()
+                        || family.patterns.iter().any(|p| {
+                            p.source.trim().is_empty()
+                                || p.provider_version
+                                    .as_ref()
+                                    .is_some_and(|v| v.trim().is_empty())
+                                || !pairs.insert((p.index, &p.source, &p.provider_version))
+                        })
+                    {
+                        return Err(HostError::InvalidManifest {
+                            message: format!("invalid input family for {}", handler.handler_id),
+                        });
+                    }
+                    ("input family", family.element_class.as_str())
+                }
                 RegisteredSyntaxHandlerTarget::Definition(value) => ("definition", value.as_str()),
                 RegisteredSyntaxHandlerTarget::Registration(value) => {
                     ("registration", value.as_str())
@@ -14976,6 +15108,37 @@ fn validate_manifest(
         }
         let mut bindings = BTreeMap::new();
         for binding in &handler.capture_parsers {
+            if handler.kind == SyntaxKind::Expression
+                && capture_requests::external(&binding.parser_id)
+                && !manifest
+                    .capabilities
+                    .iter()
+                    .any(|c| c.id == CAPABILITY_ADDITIONAL_PARSE && c.required)
+            {
+                return Err(HostError::InvalidManifest {
+                    message: format!(
+                        "{} handler {} needs additional parsing for public captures",
+                        manifest.component_id, handler.handler_id
+                    ),
+                });
+            }
+            if handler.kind == SyntaxKind::Expression
+                && capture_requests::external(&binding.parser_id)
+            {
+                let mut keys = BTreeSet::new();
+                if binding
+                    .options
+                    .iter()
+                    .any(|option| option.owner_component_id.is_some() || !keys.insert(&option.key))
+                {
+                    return Err(HostError::InvalidManifest {
+                        message: format!(
+                            "{} handler {} requires unique unowned parser options",
+                            manifest.component_id, handler.handler_id
+                        ),
+                    });
+                }
+            }
             if binding.parser_id.trim().is_empty() {
                 return Err(HostError::InvalidManifest {
                     message: format!(
@@ -15219,7 +15382,8 @@ fn validate_manifest_catalog_bindings(
                         });
                     }
                 }
-                RegisteredSyntaxHandlerTarget::Definition(_)
+                RegisteredSyntaxHandlerTarget::Inputs(_)
+                | RegisteredSyntaxHandlerTarget::Definition(_)
                 | RegisteredSyntaxHandlerTarget::DynamicHandler(_)
                 | RegisteredSyntaxHandlerTarget::ParserClass(_)
                 | RegisteredSyntaxHandlerTarget::Registration(_)
@@ -16523,7 +16687,14 @@ fn registered_root_family(
         || !handler.pattern_indices.is_empty() || !handler.pattern_sources.is_empty()
         || !handler.required_tags.is_empty() || !handler.forbidden_tags.is_empty()
         || !handler.marks.is_empty()
-        || handler.targets.iter().any(|target| matches!(target, RegisteredSyntaxHandlerTarget::DynamicHandler(_))) {
+        || handler.targets.iter().any(|target| {
+            matches!(
+                target,
+                RegisteredSyntaxHandlerTarget::DynamicHandler(_)
+                    | RegisteredSyntaxHandlerTarget::Inputs(_)
+            )
+        })
+    {
         return Err("expression root selection requires an unfiltered static expression family".into());
     }
     let binding = component.registered_handler_bindings.iter()
@@ -17402,6 +17573,7 @@ fn hook_payload_size(payload: &HookPayload) -> usize {
                     .map(String::len)
                     .fold(0usize, usize::saturating_add),
             )
+            .saturating_add(input_captures_size(&value.captures))
             .saturating_add(
                 value
                     .regex_captures
@@ -17640,6 +17812,20 @@ fn expression_literal_option_size(option: &WitExpressionLiteralOption) -> usize 
         .saturating_add(option.enum_constant.as_ref().map_or(0, String::len))
 }
 
+fn input_captures_size(captures: &[WitEffectCapture]) -> usize {
+    captures
+        .iter()
+        .map(|capture| match capture {
+            WitEffectCapture::Regex(capture) => capture.value.len(),
+            WitEffectCapture::Expression(capture) => capture
+                .expression
+                .len()
+                .saturating_add(capture.value.len())
+                .saturating_add(capture.resolution_id.as_ref().map_or(0, String::len)),
+        })
+        .fold(0usize, usize::saturating_add)
+}
+
 fn effect_candidate_size(
     candidate: &crate::bindings::nlaocs::skript_parser_addon::types::EffectCandidate,
 ) -> usize {
@@ -17650,20 +17836,7 @@ fn effect_candidate_size(
         .saturating_add(candidate.element_class.as_ref().map_or(0, String::len))
         .saturating_add(candidate.pattern.len())
         .saturating_add(candidate.handler.as_ref().map_or(0, String::len))
-        .saturating_add(
-            candidate
-                .captures
-                .iter()
-                .map(|capture| match capture {
-                    WitEffectCapture::Regex(capture) => capture.value.len(),
-                    WitEffectCapture::Expression(capture) => capture
-                        .expression
-                        .len()
-                        .saturating_add(capture.value.len())
-                        .saturating_add(capture.resolution_id.as_ref().map_or(0, String::len)),
-                })
-                .fold(0usize, usize::saturating_add),
-        )
+        .saturating_add(input_captures_size(&candidate.captures))
         .saturating_add(
             candidate
                 .tags
@@ -18889,6 +19062,7 @@ mod tests {
             possible_return_types_state: ExpressionPossibleReturnTypesState::Complete,
             time: 0,
             regex_captures: Vec::new(),
+            captures: Vec::new(),
             tags: vec![RegisteredExpressionTag {
                 value: "test".to_owned(),
                 implicit: false,
@@ -21086,6 +21260,29 @@ mod tests {
         let bindings=registered_capture_bindings(&host.components,syntax,Some(catalog)).unwrap();
         assert_eq!(bindings.len(),1);
         assert_eq!(serde_json::from_str::<BTreeSet<String>>(&bindings[0].options["host.expression.root-registrations"]).unwrap(),expected);
+        // Root selection transports whole registrations. It cannot enforce a
+        // handler's narrower set of (pattern index, source) pairs.
+        use crate::bindings::nlaocs::skript_parser_addon::types::{InputFamily, InputPattern};
+        let row = expression.common().unwrap();
+        let restricted = RegisteredSyntaxHandlerTarget::Inputs(InputFamily {
+            provider: row.addon.name.clone(),
+            element_class: row.element_class.as_str().into(),
+            patterns: vec![InputPattern {
+                provider_version: None,
+                index: 0,
+                source: row.patterns[0].source.clone(),
+            }],
+        });
+        let original = std::mem::replace(
+            &mut host.components[0].manifest.registered_syntax_handlers[0].targets[0],
+            restricted,
+        );
+        assert!(
+            parse_request_root_registrations(&request, Some(&host.components[0]), Some(catalog))
+                .is_err()
+        );
+        assert!(registered_capture_bindings(&host.components, syntax, Some(catalog)).is_err());
+        host.components[0].manifest.registered_syntax_handlers[0].targets[0] = original;
         host.components[0].manifest.registered_syntax_handlers[1].capture_parsers[0].options.push(WitMetadataEntry {
             key:"host.expression.root-registrations".into(),value:"[]".into(),owner_component_id:None});
         assert!(registered_capture_bindings(&host.components,syntax,Some(catalog)).is_err());

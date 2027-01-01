@@ -1,14 +1,16 @@
 use crate::nlaocs::skript_parser_addon::types::{
     Diagnostic, DiagnosticSeverity, DynamicMultiplicity, EffectPayload,
     ExpressionPossibleReturnTypesState, HookDecision, HookOutput, HookPayload, MappedSpan,
-    ParseSummary, ParsedCapture, RegisteredSyntaxHandlerTarget, Rejection, SyntaxKind,
+    ParseSummary, ParsedCapture, Rejection,
 };
 use crate::{
     catalog::{self, ChangeContract},
     empty_effects,
 };
 
-const CLASS_SUFFIX: &str = ".EffChange";
+use skript_addon_sdk as input_sdk;
+include!("change.rs");
+
 const HANDLER_ID: &str = "core.effect.eff-change";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,19 +72,19 @@ struct ChangeOperation {
 }
 
 pub(super) fn bind(bindings: &mut skript_addon_sdk::Bindings<super::EffectResolver>) {
-    bindings.bind(
-        skript_addon_sdk::syntax_handler(
-            HANDLER_ID,
-            SyntaxKind::Effect,
-            RegisteredSyntaxHandlerTarget::ClassSuffix(CLASS_SUFFIX.to_owned()),
-        ),
-        resolve,
-    );
+    bindings.bind(Change::handler(HANDLER_ID), resolve);
+}
+
+fn mode(action: &str) -> Option<ChangeMode> {
+    use ChangeMode::*;
+    [Add, Set, RemoveAll, Remove, Delete, Reset]
+        .into_iter()
+        .find(|m| m.diagnostic_name() == action)
 }
 
 fn resolve(mut payload: EffectPayload) -> Option<HookOutput> {
     let candidate = payload.candidate.as_ref()?;
-    let Some(operation) = change_operation(candidate.pattern_index, &candidate.pattern) else {
+    let Ok(inputs) = Change::read(candidate) else {
         return Some(continue_with_warning(
             payload.clone(),
             "core.eff-change.unknown-pattern",
@@ -90,14 +92,13 @@ fn resolve(mut payload: EffectPayload) -> Option<HookOutput> {
             candidate.span.clone(),
         ));
     };
-
-    // EffChange.init() first maps the matched pattern to ChangeMode and then swaps exprs[0]/exprs[1]
-    // for the source-first ADD, REMOVE, and REMOVE_ALL forms. `change_operation` mirrors that Java
-    // switch so every mode below can use the same changed/changer names as Skript.
-    let changed = parsed_capture(candidate, operation.changed_capture);
-    let changer = operation
-        .changer_capture
-        .and_then(|capture_index| parsed_capture(candidate, capture_index));
+    let changed = Some(inputs.changed.parsed);
+    let changer = inputs.changer.map(|value| value.parsed);
+    let operation = ChangeOperation {
+        mode: mode(inputs.action)?,
+        changed_capture: inputs.changed.slot.index,
+        changer_capture: inputs.changer.map(|value| value.slot.index),
+    };
 
     // TODO: Once variable types are tracked across assignments, validate every variable change
     // against its established type here. This check only uses cardinality already present in the AST.
@@ -257,16 +258,6 @@ fn static_variable_in_scope(summary:&ParseSummary,scope:&str)->Option<bool> {
         return None;
     }
     value["list"].as_bool()
-}
-
-fn parsed_capture(
-    candidate: &crate::nlaocs::skript_parser_addon::types::EffectCandidate,
-    capture_index: u64,
-) -> Option<&ParsedCapture> {
-    candidate
-        .parsed_captures
-        .iter()
-        .find(|capture| capture.capture_index == capture_index)
 }
 
 fn validate_expression_change(
@@ -577,60 +568,14 @@ pub(super) fn source_types(summary: &ParseSummary) -> Vec<&str> {
     types
 }
 
+#[cfg(test)]
 fn change_operation(pattern_index: u64, pattern: &str) -> Option<ChangeOperation> {
-    let (mode, changed_capture, changer_capture, known_patterns): (_, _, _, &[&str]) =
-        match pattern_index {
-            0 => (
-                ChangeMode::Add,
-                1,
-                Some(0),
-                &["(add|give) %objects% to %~objects%"],
-            ),
-            1 => (
-                ChangeMode::Add,
-                0,
-                Some(1),
-                &["increase %~objects% by %objects%"],
-            ),
-            2 => (ChangeMode::Add, 0, Some(1), &["give %~objects% %objects%"]),
-            3 => (
-                ChangeMode::Set,
-                0,
-                Some(1),
-                &["set %~objects% to %objects%"],
-            ),
-            4 => (
-                ChangeMode::RemoveAll,
-                1,
-                Some(0),
-                &["remove (all|every) %objects% from %~objects%"],
-            ),
-            5 => (
-                ChangeMode::Remove,
-                1,
-                Some(0),
-                &["(remove|subtract) %objects% from %~objects%"],
-            ),
-            6 => (
-                ChangeMode::Remove,
-                0,
-                Some(1),
-                &[
-                    "reduce %~objects% by %objects%",
-                    "(reduce|decrease) %~objects% by %objects%",
-                ],
-            ),
-            7 => (ChangeMode::Delete, 0, None, &["(delete|clear) %~objects%"]),
-            8 => (ChangeMode::Reset, 0, None, &["reset %~objects%"]),
-            _ => return None,
-        };
-    known_patterns
-        .contains(&pattern.trim())
-        .then_some(ChangeOperation {
-            mode,
-            changed_capture,
-            changer_capture,
-        })
+    let pattern = Change::SCHEMA.pattern(pattern_index, pattern).ok()?;
+    Some(ChangeOperation {
+        mode: mode(pattern.action)?,
+        changed_capture: pattern.slot("changed").ok()?.index,
+        changer_capture: pattern.slot("changer").ok().map(|slot| slot.index),
+    })
 }
 
 fn reject_with(message: &str, code: &str, span: MappedSpan) -> HookOutput {

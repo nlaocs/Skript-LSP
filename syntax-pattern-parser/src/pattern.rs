@@ -1415,3 +1415,28 @@ mod tests {
         assert_eq!(Span::new(1, input.len()).slice(input), None);
     }
 }
+
+/// Visit typed and regex captures in registration order. Unselected branches
+/// and omitted groups still reserve their original indices.
+pub fn visit_captures<'a>(
+    elements: &'a [SpannedPatternElement],
+    visit: &mut impl FnMut(&'a SpannedPatternElement),
+) {
+    for element in elements {
+        match &element.value {
+            PatternElement::Regex(_) | PatternElement::TypeExpr(_) => visit(element),
+            PatternElement::Group(children) | PatternElement::Option(children) => {
+                visit_captures(children, visit)
+            }
+            PatternElement::Choice(branches) => {
+                for branch in branches {
+                    visit_captures(branch, visit);
+                }
+            }
+            PatternElement::Literal(_)
+            | PatternElement::ParseTag(_)
+            | PatternElement::ParseMark(_)
+            | PatternElement::Empty => {}
+        }
+    }
+}

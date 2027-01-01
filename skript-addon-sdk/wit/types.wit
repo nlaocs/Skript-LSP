@@ -1,4 +1,4 @@
-package nlaocs:skript-parser-addon@0.51.0;
+package nlaocs:skript-parser-addon@0.52.0;
 
 interface types {
     /// Stable location of one top-level SSG JSON object in an exact retained source.
@@ -262,12 +262,26 @@ interface types {
         selector: hook-selector,
     }
 
+    record input-pattern {
+        provider-version: option<string>,
+        index: u64,
+        source: string,
+    }
+
+    /// Each index and its source form one constraint. They cannot be mixed.
+    record input-family {
+        provider: string,
+        element-class: string,
+        patterns: list<input-pattern>,
+    }
+
     /// A route used by a registered semantic handler.
     ///
-    /// A handler may declare multiple targets. They are combined with OR
+    /// Except for an input family, a handler may declare multiple targets. They are combined with OR
     /// semantics, so one handler can cover several static registrations and
     /// dynamic definitions at the same time.
     variant registered-syntax-handler-target {
+        inputs(input-family),
         definition(string),
         registration(string),
         /// Matches every Type registration using this exact parser class.
@@ -1086,6 +1100,8 @@ interface types {
         possible-return-types: list<string>,
         possible-return-types-state: expression-possible-return-types-state,
         regex-captures: list<string>,
+        /// Includes absent typed slots and the mapped origin of each regex.
+        captures: list<effect-capture>,
         tags: list<registered-expression-tag>,
         mark: s32,
         children: list<registered-expression-child>,
@@ -1109,12 +1125,14 @@ interface types {
     }
 
     record effect-regex-capture {
+        capture-index: u64,
         pattern-span: text-range,
         value: string,
         span: mapped-span,
     }
 
     record effect-expression-capture {
+        capture-index: u64,
         state: type-capture-state,
         pattern-span: text-range,
         expression: string,

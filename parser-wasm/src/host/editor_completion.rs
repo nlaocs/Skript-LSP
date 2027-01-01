@@ -139,7 +139,7 @@ impl ParserHost {
             let impure=self.body_impure;
             self.editor_context=Some(context.clone());
             for component in &mut self.components {component.store.data_mut().editor_readonly=true;component.store.data_mut().editor_mutation_attempted=false;}
-            let parsed=self.execute_addon_parse_request(transaction,invocation,&request);
+            let parsed = self.execute_addon_parse_request(transaction, invocation, &request, false);
             let mutation=self.components.iter().any(|c|c.store.data().editor_mutation_attempted);
             for component in &mut self.components {component.store.data_mut().editor_readonly=false;component.store.data_mut().editor_mutation_attempted=false;}
             self.editor_context=None;

@@ -87,6 +87,7 @@ fn fixture() -> ParserHost {
 struct Trial {
     result: Result<WasmExpressionParseResult, HostError>,
     words: u64,
+    tokens: u64,
     parents: BTreeMap<String, u64>,
     observed: u64,
     visited: bool,
@@ -113,6 +114,7 @@ fn run(host: &mut ParserHost, revision: u64, key: &str, text: &str, fallback: bo
         }
         (ParserTextRange::new(0, text.len()), Some(ids))
     };
+    let issued = host.next_parse_result_token;
     let result = host.parse_expression_in_parse(
         &tx,
         InvocationContext {
@@ -137,6 +139,7 @@ fn run(host: &mut ParserHost, revision: u64, key: &str, text: &str, fallback: bo
             ..Default::default()
         },
     );
+    let tokens = host.next_parse_result_token - issued;
     let mut state = tx.begin_invocation("example.word").unwrap();
     let visited = state
         .get(
@@ -166,7 +169,7 @@ fn run(host: &mut ParserHost, revision: u64, key: &str, text: &str, fallback: bo
     let parents = tally(p);
     let core = tally(core.take_all());
     print!(
-        "{revision}: {key} {text:?} fallback={fallback} provider={words} parent={parents:?} observed={observed} visited={visited} core={core:?}"
+        "{revision}: {key} {text:?} fallback={fallback} tokens={tokens} provider={words} parent={parents:?} observed={observed} visited={visited} core={core:?}"
     );
     match &result {
         Err(e) => println!(" fault={e:?}"),
@@ -180,8 +183,8 @@ fn run(host: &mut ParserHost, revision: u64, key: &str, text: &str, fallback: bo
             let selected = r.matches.selected.as_ref().map(|c| {
                 (
                     &c.node.kind,
-                    &c.node.metadata,
-                    c.node.children.len(),
+                    c.node.metadata.get("example.probe/child"),
+                    c.node.parsed_capture_refs().count(),
                     &c.node.return_type,
                     &c.node.multiplicity,
                     &c.node.span.mapped,
@@ -200,6 +203,7 @@ fn run(host: &mut ParserHost, revision: u64, key: &str, text: &str, fallback: bo
     Trial {
         result,
         words,
+        tokens,
         parents,
         observed,
         visited,
@@ -207,42 +211,252 @@ fn run(host: &mut ParserHost, revision: u64, key: &str, text: &str, fallback: bo
     }
 }
 
+impl Trial {
+    fn entries(&self, key: &str) -> u64 {
+        self.parents
+            .iter()
+            .filter(|(name, _)| name.split('/').next() == Some(key))
+            .map(|(_, calls)| calls)
+            .sum()
+    }
+
+    fn native_child_entries(&self) -> BTreeMap<&str, u64> {
+        self.core
+            .iter()
+            .filter(|(key, _)| !key.starts_with("core.registered-expression-semantics/"))
+            .map(|(key, calls)| (key.as_str(), *calls))
+            .collect()
+    }
+
+    fn parsed(&self) -> &WasmExpressionParseResult {
+        let r = self.result.as_ref().unwrap();
+        assert!(r.failures.is_empty(), "{:?}", r.failures);
+        assert!(r.effects.parse_requests.is_empty());
+        assert!(r.effects.parse_results.is_empty());
+        assert!(r.effects.context_updates.is_empty());
+        r
+    }
+
+    fn accepted(&self, key: &str) -> &ExpressionNode {
+        let r = self.parsed();
+        let node = &r.matches.selected.as_ref().unwrap().node;
+        if key != "Direct" {
+            let ExpressionNodeKind::Registered {
+                registration_id,
+                pattern_index,
+                ..
+            } = &node.kind
+            else {
+                panic!("expected registered expression {key}");
+            };
+            assert_eq!(registration_id, &registration(key));
+            assert_eq!(*pattern_index, 0);
+            assert!(self.entries(key) > 0);
+            let mut admitted = r.calls.iter().filter(|c| c.component_id == "example.probe");
+            assert!(
+                admitted.next().is_some_and(
+                    |c| c.subscription_id == key && c.origin == HookCallOrigin::Executed
+                )
+            );
+            assert!(
+                admitted.all(|c| c.subscription_id == key && c.origin == HookCallOrigin::Executed)
+            );
+        }
+        node
+    }
+
+    fn rejected(&self) {
+        let r = self.parsed();
+        assert!(r.matches.selected.is_none() && r.matches.alternatives.is_empty());
+        assert!(r.calls.is_empty());
+        assert!(!self.visited);
+    }
+
+    fn fallback(&self) -> ExpressionNode {
+        let mut node = self.accepted("Fallback").clone();
+        assert!(!self.visited);
+        assert_eq!(node.metadata["example.probe/child"], "fallback");
+        assert!(node.children.is_empty() && node.public_data.is_empty());
+        assert_eq!(node.parsed_capture_refs().count(), 0);
+        let r = self.parsed();
+        assert!(r.matches.alternatives.is_empty());
+        assert!(
+            r.effects.diagnostics.is_empty(),
+            "{:?}",
+            r.effects.diagnostics
+        );
+        assert!(r.calls.iter().all(|c| c.component_id != "example.word"));
+        // Deferred state has allocation identity, checked separately via the transaction.
+        node.effects = None;
+        node
+    }
+}
+
+fn native(control: &Trial, trial: &Trial, key: &str, offset: usize) {
+    let direct = control.accepted("Direct");
+    let node = trial.accepted(key);
+    let range = ParserTextRange::new(offset, offset + 1);
+    assert_eq!(direct.span.mapped.virtual_range, range);
+    let [origin] = direct.span.mapped.origins.as_slice() else {
+        panic!("expected exact origin")
+    };
+    assert_eq!(origin.original_range, range);
+    assert!(matches!(origin.kind, ParserOriginKind::Exact));
+    let ty = direct.return_type.as_ref().unwrap().as_str();
+    assert_eq!(direct.multiplicity, Some(Multiplicity::Single));
+    assert_eq!(
+        node.metadata["example.probe/child"],
+        format!("host.expression 5 {offset}..{} {ty}/single", offset + 1)
+    );
+    assert_eq!(trial.words, 0);
+    assert!(!trial.visited);
+    // Compare actual child calls with one direct parse. The outer syntax has
+    // its own semantic hook, independent of the two SDK reads of the child.
+    let direct_entries = control.native_child_entries();
+    assert!(!direct_entries.is_empty());
+    assert_eq!(trial.native_child_entries(), direct_entries);
+    if key == "Native" {
+        let child = node.parsed_capture_refs().next().unwrap();
+        assert_eq!(child.span().mapped, direct.span.mapped);
+        assert_eq!(child.capture_index(), 0);
+        assert_eq!(child.binding_parser_id(), "host.expression");
+        assert_eq!(child.summary().unwrap().return_type, direct.return_type);
+        assert_eq!(child.summary().unwrap().multiplicity, direct.multiplicity);
+        assert_eq!(trial.tokens, 0);
+    } else {
+        assert!(trial.tokens > 0);
+        assert_eq!(trial.entries(key), 2 * trial.tokens);
+        assert_eq!(node.parsed_capture_refs().count(), 0);
+    }
+}
+
+fn compare_word(
+    control: &Trial,
+    declared: &Trial,
+    key: &str,
+    value: &str,
+    ok: bool,
+    registered: bool,
+) {
+    let explicit = if registered {
+        "Explicit"
+    } else {
+        "ExplicitAbsent"
+    };
+    let reference = control.accepted(explicit);
+    assert!(control.tokens > 0);
+    assert_eq!(control.entries(explicit), 2 * control.tokens);
+    assert_eq!(reference.parsed_capture_refs().count(), 0);
+    assert_eq!(reference.metadata["example.probe/child"], value);
+    let node = declared.accepted(key);
+    assert_eq!(node.metadata["example.probe/child"], value);
+    assert_eq!(node.parsed_capture_refs().count(), 1);
+    let capture = node.parsed_capture_refs().next().unwrap();
+    assert_eq!(capture.capture_index(), 0);
+    assert_eq!(
+        capture.binding_parser_id(),
+        if registered {
+            "fixture.word"
+        } else {
+            "fixture.absent"
+        }
+    );
+    assert_eq!(capture.summary().is_some(), ok);
+    for trial in [control, declared] {
+        assert!(trial.native_child_entries().is_empty());
+        assert_eq!(trial.words > 0, registered);
+        assert_eq!(trial.visited, ok);
+    }
+}
+
 #[test]
 #[ignore = "requires the word and probe SDK components"]
 fn compare_parser_routes() {
     let mut host = fixture();
-    let mut trials = Vec::new();
-    for (index, (key, text, fallback)) in [
-        ("Direct", "probe 5", false),
-        ("Native", "probe 5", false),
-        ("Explicit", "probe tok7", false),
-        ("Required", "probe tok7", false),
-        ("Optional", "probe tok7", false),
-        ("Explicit", "probe bad", false),
-        ("Required", "probe bad", false),
-        ("Required", "probe bad", true),
-        ("Optional", "probe bad", false),
-        ("AbsentRequired", "probe tok7", false),
-        ("AbsentOptional", "probe tok7", false),
-        ("ExplicitAbsent", "probe tok7", false),
-        ("Unclaimed", "probe tok7", false),
-        ("Fallback", "probe tok7", false),
-        ("Decline", "probe tok7", true),
-        ("Decline", "probe tok7", true),
-        ("Direct", "probe take(5)", false),
-        ("Dynamic", "probe take(5)", false),
-        ("Dynamic", "probe skip(5)", false),
-        ("Corrupt", "probe tok7", false),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        trials.push(run(&mut host, index as u64 + 1, key, text, fallback));
+    let mut revision = 0;
+    let mut run_case = |key: &str, text: &str, fallback: bool| {
+        revision += 1;
+        run(&mut host, revision, key, text, fallback)
+    };
+    let direct = run_case("Direct", "probe 5", false);
+    let fixed = run_case("Native", "probe 5", false);
+    let explicit = run_case("Explicit", "probe tok7", false);
+    let required = run_case("Required", "probe tok7", false);
+    let optional = run_case("Optional", "probe tok7", false);
+    let explicit_bad = run_case("Explicit", "probe bad", false);
+    let bad = run_case("Required", "probe bad", false);
+    let recovered = run_case("Required", "probe bad", true);
+    let allowed_bad = run_case("Optional", "probe bad", false);
+    let missing = run_case("AbsentRequired", "probe tok7", false);
+    let allowed_missing = run_case("AbsentOptional", "probe tok7", false);
+    let explicit_missing = run_case("ExplicitAbsent", "probe tok7", false);
+    let ignored = run_case("Unclaimed", "probe tok7", false);
+    let clean = run_case("Fallback", "probe tok7", false);
+    let declined = run_case("Decline", "probe tok7", true);
+    let retry = run_case("Decline", "probe tok7", true);
+    let inner = run_case("Direct", "probe take(5)", false);
+    let dynamic = run_case("Dynamic", "probe take(5)", false);
+    let skipped = run_case("Dynamic", "probe skip(5)", false);
+    let corrupt = run_case("Corrupt", "probe tok7", false);
+
+    native(&direct, &fixed, "Native", 6);
+    native(&inner, &dynamic, "Dynamic", 11);
+    let value = "fixture.word tok7 6..10 java.lang.String/single";
+    compare_word(&explicit, &required, "Required", value, true, true);
+    compare_word(&explicit, &optional, "Optional", value, true, true);
+    compare_word(
+        &explicit_bad,
+        &allowed_bad,
+        "Optional",
+        "fixture.word bad 6..9 word.mismatch:expected a known word",
+        false,
+        true,
+    );
+    compare_word(
+        &explicit_missing,
+        &allowed_missing,
+        "AbsentOptional",
+        "fixture.absent tok7 6..10 parser.unhandled:no registered parser handled the request",
+        false,
+        false,
+    );
+    for trial in [&bad, &missing, &ignored] {
+        trial.rejected();
+        assert!(trial.parents.is_empty());
+        assert!(trial.native_child_entries().is_empty());
     }
-    let explicit = &trials[2];
-    assert!(explicit.result.as_ref().unwrap().matches.selected.is_some());
-    assert!(explicit.words > 0 && !explicit.parents.is_empty());
-    assert_eq!(explicit.observed, 0);
-    assert!(explicit.visited);
-    assert!(!trials[0].core.is_empty());
+    assert!(bad.words > 0 && ignored.words > 0);
+    assert_eq!(missing.words, 0);
+    assert!(recovered.words > 0);
+    assert_eq!(recovered.entries("Required"), 0);
+    recovered.fallback();
+
+    assert_eq!(clean.words, 0);
+    assert_eq!(clean.observed, 0);
+    let baseline = clean.fallback();
+    let fresh = run(&mut fixture(), 1, "Decline", "probe tok7", true);
+    for trial in [&declined, &retry, &fresh] {
+        assert!(trial.words > 0 && trial.observed > 0);
+        assert_eq!(trial.observed, trial.entries("Decline"));
+        assert_eq!(trial.fallback(), baseline);
+        assert_eq!(trial.parsed().calls, clean.parsed().calls);
+    }
+
+    skipped.rejected();
+    assert!(skipped.entries("Dynamic") > 0);
+    assert!(skipped.native_child_entries().is_empty());
+    assert_eq!((skipped.words, skipped.tokens), (0, 0));
+    assert!(skipped.parsed().effects.diagnostics.is_empty());
+
+    assert!(corrupt.words > 0 && !corrupt.visited);
+    assert!(corrupt.parents.is_empty());
+    let error = corrupt.result.as_ref().unwrap_err();
+    let fault = skript_parser::extension_fault(error).expect("a bad parser response must fault");
+    assert_eq!(fault.component_id, "example.word");
+    assert_eq!(fault.code, "parser.extension-invalid-output");
+    assert!(
+        fault
+            .message
+            .contains("request ID or parser ID does not match")
+    );
 }

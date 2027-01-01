@@ -1,4 +1,4 @@
-package nlaocs:skript-parser-addon@0.51.0;
+package nlaocs:skript-parser-addon@0.52.0;
 
 /// Read-only, bounded access to the active Tree macro or declaration snapshot.
 /// Document declarations receive native.tree-view.v1 in their dedicated Parser

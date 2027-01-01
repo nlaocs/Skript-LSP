@@ -478,6 +478,14 @@ pub struct RegisteredSyntaxIdentity<'a> {
     pub dynamic_handler: Option<&'a str>,
 }
 
+/// Running totals for the public parser requests of one syntax candidate.
+/// Unselected branches do not consume a request.
+#[derive(Debug, Default)]
+pub struct CaptureRequestUsage {
+    pub requests: usize,
+    pub nodes: usize,
+}
+
 /// Completeness of one generic capture result.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ParsedCaptureStatus {
@@ -1428,6 +1436,23 @@ pub trait ExpressionParseEnvironment: PatternMatchEnvironment {
         _syntax: RegisteredSyntaxIdentity<'_>,
     ) -> Result<Vec<RegisteredCaptureBinding>, String> {
         Ok(Vec::new())
+    }
+
+    /// Route an addon-defined parser on the exact regex occurrence. Native
+    /// parsers stay in this matcher so they can select actual child nodes.
+    fn parse_registered_capture(
+        &mut self,
+        binding: &RegisteredCaptureBinding,
+        _input: &str,
+        span: &MatchSpan,
+        _context: &ExpressionParseContext,
+        _usage: &mut CaptureRequestUsage,
+    ) -> Result<ParsedCaptureResult, String> {
+        Ok(ParsedCaptureResult::failure(
+            binding.parser_id.clone(),
+            span.clone(),
+            format!("no parser route for {}", binding.parser_id),
+        ))
     }
 
     /// Starts speculative work for semantic regex captures of one candidate.
@@ -3469,6 +3494,7 @@ impl<'a, E: ExpressionParseEnvironment> ExpressionSession<'a, E> {
         let dynamic_handler = self
             .dynamic_handler_for_registration(&matched.registration_id)
             .map(str::to_owned);
+        let mut usage = CaptureRequestUsage::default();
         let capture_bindings = if metadata.is_some() {
             self.environment
                 .registered_capture_bindings(RegisteredSyntaxIdentity {
@@ -3678,16 +3704,20 @@ impl<'a, E: ExpressionParseEnvironment> ExpressionSession<'a, E> {
                     }
                 }
                 _ => {
-                    let result = ParsedCaptureResult::failure(
-                        binding.parser_id.clone(),
-                        span.clone(),
-                        format!("no native parser route for {}", binding.parser_id),
-                    );
-                    if binding.required {
-                        return Ok(RegisteredNodeResolution::Rejected(Some(
-                            crate::effect::nested_failure_trace(span.clone()),
-                        )));
-                    }
+                    let mapped = self.map_range(range)?;
+                    let Some(input) = range.slice(self.source.virtual_source()) else {
+                        return Err(self.environment_error("invalid regex range".into()));
+                    };
+                    let result = self
+                        .environment
+                        .parse_registered_capture(
+                            binding,
+                            input,
+                            &mapped,
+                            &self.context,
+                            &mut usage,
+                        )
+                        .map_err(|message| self.environment_error(message))?;
                     ParsedCapture {
                         capture_index,
                         binding: binding.clone(),
@@ -3695,12 +3725,7 @@ impl<'a, E: ExpressionParseEnvironment> ExpressionSession<'a, E> {
                     }
                 }
             };
-            if let ParsedCaptureResult {
-                status: ParsedCaptureStatus::Failed,
-                ..
-            } = &parsed.result
-                && binding.required
-            {
+            if binding.required && parsed.result.status != ParsedCaptureStatus::Success {
                 return Ok(RegisteredNodeResolution::Rejected(Some(
                     crate::effect::nested_failure_trace(span.clone()),
                 )));
@@ -3709,7 +3734,12 @@ impl<'a, E: ExpressionParseEnvironment> ExpressionSession<'a, E> {
         }
         let routed_captures = parsed_captures
             .iter()
-            .filter(|capture| capture.result.parser_id != HOST_EXPRESSION_PARSER_ID)
+            .filter(|child| {
+                matched.matched.captures.iter().any(|capture| {
+                    matches!(capture, PatternCapture::Regex { .. })
+                        && child.capture_index == capture.capture_index()
+                })
+            })
             .cloned()
             .collect::<Vec<_>>();
         let needs_resolution = metadata.as_ref().is_some_and(|value| {

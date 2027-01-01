@@ -33,6 +33,7 @@ mod tests {
     fn payload() -> RegisteredExpressionPayload {
         let range = TextRange { start: 0, end: 1 };
         RegisteredExpressionPayload {
+            captures: Vec::new(),
             context: ParseContext {
                 syntax_context: 0,
                 event_classes: Vec::new(),

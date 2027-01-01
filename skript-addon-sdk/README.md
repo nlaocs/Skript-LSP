@@ -75,8 +75,8 @@ calls the initializer when it loads the component.
 
 ## Binding a registered syntax
 
-WIT 0.51.0 adds a typed binding plan to the manifest. Use matching host and
-guest builds (runtime ABI 33.0). Rebuild older components with this SDK.
+WIT 0.52.0 carries indexed input captures and pattern pairs. Use matching host and
+guest builds (runtime ABI 34.0). Rebuild older components with this SDK.
 
 In the example above, implement `Addon::register` to opt in to a static
 effect. The callback receives a normal WIT hook invocation. Its signature is
@@ -105,3 +105,62 @@ to reject the entire addon if that key is absent after group resolution.
 The initialization profile lists only active bindings. The host publishes
 subscriptions only after successful initialization. Inspect the host's
 `registration_report` for selected IDs and exclusion reasons.
+
+## Reading parsed children
+
+An author gives each slot a role in registration order. For example, one
+effect has `["changer", "changed"]` for add and `["changed", "changer"]` for
+increase. The declaration names the provider, class, syntax kind and action.
+Copy the accepted pattern spellings from the registration into each mapping's
+`sources` list. This check also applies on regeneration. Review order and
+modifiers before approving new spellings.
+The generator reads the actual patterns and type modifiers from each supplied
+SSG snapshot. It does not infer roles from Java fields.
+
+With the standalone xtask executable on PATH, run
+`xtask generate-inputs change.json src/change.rs SNAPSHOT_A SNAPSHOT_B`.
+The declaration in `core-library/src/effects/change.json` is an example.
+A guest needs the declaration and snapshots at generation time and only the
+SDK as a direct dependency at build time. The generated code expects an
+`input_sdk` alias. The following excerpts belong in a guest with the effect
+parser capability.
+
+```rust,ignore
+use skript_addon_sdk as input_sdk;
+include!("change.rs");
+
+// In Addon::register
+bindings.bind(Change::handler("change"), handle);
+
+// In the callback, given a borrowed EffectCandidate
+let change = Change::read(candidate)?;
+let destination = change.changed.parsed;
+let original_position = &destination.span;
+let delta = change.changer.map(|value| value.parsed);
+```
+
+See `xtask/tests/fixtures/named.rs` for a complete callback, including the
+decision on incomplete input. Regenerate after changing the declaration or
+snapshots. A mapping can require an exact snapshot and runtime provider version with
+`version`. The compiled pattern must have one meaning across versions.
+At initialization use `bindings.provider` for a runtime version constraint.
+The host checks the syntax kind, provider, full class, unambiguous definition
+and the pair of pattern index and source. IDs in the generated schema record
+provenance. Runtime registration IDs come from the loaded catalog.
+
+* Use `expression` to require a parsed child and `value` to inspect whether a
+  typed slot is explicit, default, omitted or null. An optional role such as
+  `expression?` is absent when the mapping omits that role entirely.
+* Use `regex` for raw text, the mapped span and an optional parsed result.
+  A declared parser on an expression's regex runs before its parent. Public
+  parsers require the additional parse capability, unique unowned options
+  and a single successful root on success. Use explicit requests for forests.
+  An optional failed result
+  carries its diagnostics. Required failures reject that candidate. A failure
+  of the provider itself is a fault.
+* The SDK borrows the current payload without making parser requests.
+  Check the status on the parsed child. Its summary reports actual types and
+  multiplicity when known. The slot records what the registration requested.
+  The source and parsed values expire with the callback. For a range only
+  known after inspecting the text, issue a parse request with the exact
+  mapped subrange and inspect the result on re-entry (see the probe fixture).

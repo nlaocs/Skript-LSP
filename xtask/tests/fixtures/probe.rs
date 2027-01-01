@@ -1,6 +1,8 @@
 //! Read a capture before deciding whether to accept its parent.
 use sdk::bindings::nlaocs::skript_parser_addon::catalog_data;
+use sdk::inputs::{Regex, Slot};
 use sdk::wit::*;
+const WORD: Slot = Slot::regex("word", 0, ".+");
 use sdk::{Addon, Bindings, CapabilityRequirement, syntax_handler};
 
 struct Probe;
@@ -8,11 +10,18 @@ const PUBLIC: &str = "fixture.word";
 const MISSING: &str = "fixture.absent";
 
 fn options(policy: &str) -> Vec<MetadataEntry> {
-    vec![MetadataEntry {
-        key: "fixture.policy".into(),
-        value: policy.into(),
-        owner_component_id: None,
-    }]
+    vec![
+        MetadataEntry {
+            key: "fixture/key".into(),
+            value: "unchanged".into(),
+            owner_component_id: None,
+        },
+        MetadataEntry {
+            key: "fixture.policy".into(),
+            value: policy.into(),
+            owner_component_id: None,
+        },
+    ]
 }
 
 impl Addon for Probe {
@@ -47,7 +56,7 @@ impl Addon for Probe {
             );
             if !parser.is_empty() {
                 handler.capture_parsers.push(CaptureParserBinding {
-                    capture_index: 0,
+                    capture_index: WORD.index,
                     parser_id: parser.into(),
                     required,
                     options: if policy.is_empty() {
@@ -144,13 +153,18 @@ fn probe(input: HookInvocation) -> Result<HookOutput, AddonError> {
             parse_results: vec![],
         },
     };
-    let [raw] = p.regex_captures.as_slice() else {
-        return Err(invalid("wrong capture count"));
-    };
+    let read_word = || Regex::read(&p, &WORD).map_err(|_| invalid("missing word"));
+    let word = read_word()?;
+    let raw = word.text;
+    if matches!(key, "Fallback" | "Explicit" | "ExplicitAbsent" | "Dynamic")
+        && word.parsed.is_some()
+    {
+        return Err(invalid("unexpected fixed result"));
+    }
     let view = if key == "Fallback" {
         "fallback".into()
     } else if matches!(key, "Explicit" | "ExplicitAbsent" | "Dynamic") {
-        let (parser, text, start) = match key {
+        let (parser, text, offset) = match key {
             "Dynamic" => {
                 let Some(text) = raw
                     .strip_prefix("take(")
@@ -162,18 +176,22 @@ fn probe(input: HookInvocation) -> Result<HookOutput, AddonError> {
                     });
                     return Ok(output);
                 };
-                ("host.expression", text, 11)
+                ("host.expression", text, "take(".len() as u64)
             }
-            "Explicit" => (PUBLIC, raw.as_str(), 6),
-            _ => (MISSING, raw.as_str(), 6),
+            "Explicit" => (PUBLIC, raw, 0),
+            _ => (MISSING, raw, 0),
         };
-        let mut span = p.span.clone();
-        span.virtual_range.start = start;
-        span.virtual_range.end = start + text.len() as u64;
+        let mut span = word.span.clone();
+        span.virtual_range.start += offset;
+        span.virtual_range.end = span.virtual_range.start + text.len() as u64;
         let [origin] = span.origins.as_mut_slice() else {
             return Err(invalid("expected exact source"));
         };
-        origin.original_range = span.virtual_range.clone();
+        if !matches!(origin.kind, OriginKind::Exact) {
+            return Err(invalid("not an exact word"));
+        }
+        origin.original_range.start += offset;
+        origin.original_range.end = origin.original_range.start + text.len() as u64;
         if input.parse_results.is_empty() {
             output.effects.parse_requests.push(ParseRequest {
                 request_id: 1,
@@ -208,10 +226,16 @@ fn probe(input: HookInvocation) -> Result<HookOutput, AddonError> {
             &result.diagnostics,
         )?
     } else {
-        let [c] = p.parsed_captures.as_slice() else {
-            return Err(invalid("expected one child"));
-        };
-        if c.capture_index != 0 || c.text != *raw {
+        let c = word.parsed.ok_or_else(|| invalid("missing parsed word"))?;
+        if c.parser_id != "host.expression" && !c.expected_types.is_empty() {
+            return Err(invalid("inferred a request type from the response"));
+        }
+        if c.capture_index != WORD.index
+            || c.text != raw
+            || c.span.virtual_range.start != word.span.virtual_range.start
+            || c.span.virtual_range.end != word.span.virtual_range.end
+            || !input.parse_results.is_empty()
+        {
             return Err(invalid("wrong child"));
         }
         let read = || {
@@ -225,7 +249,10 @@ fn probe(input: HookInvocation) -> Result<HookOutput, AddonError> {
             )
         };
         let first = read()?;
-        if first != read()? {
+        let second = read_word()?
+            .parsed
+            .ok_or_else(|| invalid("word disappeared"))?;
+        if !std::ptr::eq(c, second) || first != read()? {
             return Err(invalid("inconsistent repeated reads"));
         }
         if key == "Decline" {

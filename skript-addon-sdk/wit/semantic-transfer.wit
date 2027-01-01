@@ -1,4 +1,4 @@
-package nlaocs:skript-parser-addon@0.51.0;
+package nlaocs:skript-parser-addon@0.52.0;
 
 /// Bounded, data-only transfer of a current frontend's complete public type
 /// upper bound. These results are declaration contracts, never runtime-origin,

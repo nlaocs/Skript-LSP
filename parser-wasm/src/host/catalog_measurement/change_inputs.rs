@@ -1,6 +1,8 @@
 //! The selected effect, its parsed children and Core's change metadata must
 //! agree on the same source occurrences. Expected offsets are in the statement.
 use super::*;
+mod families;
+mod named_changes;
 use serde_json::{Value, json};
 use skript_parser::{
     EffectCandidate, ParsedCaptureStatus, ParsedCaptureValue, PatternCapture, SectionBodyNode,
