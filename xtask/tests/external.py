@@ -167,9 +167,19 @@ def named_guest(guest, tool, out, renamed):
 
 
 def registered_guests(guest, tool, out):
+    fixtures = Path(__file__).parent / "fixtures"
+    shutil.copy2(fixtures / "diagnostics.rs", guest / "src")
     for name in ("probe", "word"):
-        source = (Path(__file__).parent / f"fixtures/{name}.rs").read_text(encoding="utf-8")
+        source = (fixtures / f"{name}.rs").read_text(encoding="utf-8")
         build(guest, source, tool, out / f"{name}.wasm")
+    snapshot = Path(__file__).resolve().parents[2] / "parser-wasm/tests/data/type-parser-versions/skript-2.15.4"
+    run(guest, tool, "generate-probe-inputs", snapshot, guest / "src")
+    template = (fixtures / "route.rs").read_text(encoding="utf-8")
+    variant = 'const ROUTE: &str = "inputs";'
+    assert template.count(variant) == 1
+    for route in ("suffix", "inputs", "short", "warning", "both"):
+        source = template.replace(variant, f'const ROUTE: &str = "{route}";')
+        build(guest, source, tool, out / f"route-{route}.wasm")
     template = (Path(__file__).parent / "fixtures/syntax.rs").read_text(encoding="utf-8")
     variant = 'const VARIANT: &str = "change";'
     assert template.count(variant) == 1

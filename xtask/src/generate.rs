@@ -11,6 +11,8 @@ use std::{
 use syntax_pattern_parser::syntax::{PatternElement, visit_captures};
 use syntaxes::{Catalog, SyntaxKind};
 
+pub(super) mod probe;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Spec {

@@ -142,6 +142,12 @@ fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     match args.next().as_deref().and_then(|arg| arg.to_str()) {
         Some("generate-inputs") => generate::run(args),
+        Some("generate-probe-inputs") => {
+            let source = args.next().context("expected fixture snapshot")?;
+            let output = args.next().context("expected guest source directory")?;
+            ensure!(args.next().is_none(), "unexpected fixture argument");
+            generate::probe::write(Path::new(&source), Path::new(&output))
+        }
         Some("componentize") => {
             let input = args.next().context("expected input module")?;
             let output = args.next().context("expected output component")?;

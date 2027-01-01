@@ -3,7 +3,7 @@ use super::*;
 use std::{env, fs, path::PathBuf};
 use syntaxes::{CatalogParts, Pattern};
 
-const CASES: [&str; 12] = [
+const CASES: [&str; 23] = [
     "Native",
     "Required",
     "Optional",
@@ -15,6 +15,17 @@ const CASES: [&str; 12] = [
     "Explicit",
     "ExplicitAbsent",
     "Dynamic",
+    "ExplicitError",
+    "ExplicitWarning",
+    "ExplicitInfo",
+    "ExplicitHint",
+    "ExplicitBoth",
+    "OptionalError",
+    "OptionalWarning",
+    "OptionalInfo",
+    "OptionalHint",
+    "OptionalBoth",
+    "DeclineBoth",
     "Fallback",
 ];
 fn registration(key: &str) -> String {
@@ -458,5 +469,86 @@ fn compare_parser_routes() {
         fault
             .message
             .contains("request ID or parser ID does not match")
+    );
+}
+
+pub(super) fn expected_diagnostics(policy: &str) -> String {
+    const INFO: &str = r#""word.info" "token recognized" Information 6..10[Exact 6..10 None] => "digit" 9..10[Exact 9..10 None]"#;
+    const HINT: &str = r#""word.hint" "inspect the prefix" Hint 6..10[Exact 6..10 None] => "prefix" 6..9[Exact 6..9 None]"#;
+    const NOTICE: &str = r#""word.notice" "check the token" Warning 6..10[Exact 6..10 None] => "last" 9..10[Exact 9..10 None] => "first" 6..7[Exact 6..7 None]"#;
+    match policy {
+        "error" => r#""word.mismatch" "expected a known word" Error 6..9[Exact 6..9 None] => "start" 6..7[Exact 6..7 None]"#.into(),
+        "warning" => r#""word.mismatch" "expected a known word" Warning 6..9[Exact 6..9 None] => "last" 8..9[Exact 8..9 None]"#.into(),
+        "info" => INFO.into(),
+        "hint" => HINT.into(),
+        "both" => [NOTICE, INFO, HINT].join(" | "),
+        _ => panic!("unexpected diagnostic policy {policy}"),
+    }
+}
+
+#[test]
+#[ignore = "requires the word and probe SDK components"]
+fn parents_receive_ordered_parser_diagnostics_without_leaking_declined_work() {
+    let mut host = fixture();
+    let mut revision = 0;
+    let mut attempt = |key: &str, text: &str, fallback: bool| {
+        revision += 1;
+        run(&mut host, revision, key, text, fallback)
+    };
+    let mut mismatches = Vec::new();
+    for (name, policy, success) in [
+        ("Error", "error", false),
+        ("Warning", "warning", false),
+        ("Info", "info", true),
+        ("Hint", "hint", true),
+        ("Both", "both", true),
+    ] {
+        let text = if success { "probe tok7" } else { "probe bad" };
+        let expected = expected_diagnostics(policy);
+        let value = if success {
+            "fixture.word tok7 6..10 java.lang.String/single"
+        } else {
+            "fixture.word bad 6..9 word.mismatch:expected a known word"
+        };
+        // Both parents report their actual input, independently of whether
+        // the diagnostics appear on the accepted expression.
+        for (mode, calls, children) in [("Explicit", 2, 0), ("Optional", 1, 1)] {
+            let key = format!("{mode}{name}");
+            let trial = attempt(&key, text, false);
+            let node = trial.accepted(&key);
+            assert_eq!(
+                (trial.tokens, trial.words, trial.entries(&key)),
+                (1, 1, calls)
+            );
+            assert_eq!(trial.visited, success);
+            assert_eq!(node.parsed_capture_refs().count(), children);
+            assert_eq!(node.metadata["example.probe/child"], value);
+            let read = node.metadata.get("example.probe/diagnostics");
+            println!("{key} diagnostics={read:?}");
+            if read != Some(&expected) {
+                mismatches.push(key);
+            }
+        }
+    }
+    let text = "probe tok7";
+    let clean = attempt("Fallback", text, false);
+    let baseline = clean.fallback();
+    let declined = attempt("DeclineBoth", text, true);
+    let retry = attempt("DeclineBoth", text, true);
+    let fresh = run(&mut fixture(), 1, "DeclineBoth", text, true);
+    for trial in [&declined, &retry, &fresh] {
+        assert_eq!(
+            (trial.words, trial.tokens, trial.entries("DeclineBoth")),
+            (1, 1, 1)
+        );
+        assert_eq!(trial.fallback(), baseline);
+        assert_eq!(trial.parsed().calls, clean.parsed().calls);
+        if trial.observed != 1 {
+            mismatches.push("DeclineBoth".to_owned());
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "lost diagnostic fields: {mismatches:?}"
     );
 }

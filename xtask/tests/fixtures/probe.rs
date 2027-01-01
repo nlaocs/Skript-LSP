@@ -4,6 +4,7 @@ use sdk::inputs::{Regex, Slot};
 use sdk::wit::*;
 const WORD: Slot = Slot::regex("word", 0, ".+");
 use sdk::{Addon, Bindings, CapabilityRequirement, syntax_handler};
+mod diagnostics;
 
 struct Probe;
 const PUBLIC: &str = "fixture.word";
@@ -47,6 +48,17 @@ impl Addon for Probe {
             ("Explicit", "", false, ""),
             ("ExplicitAbsent", "", false, ""),
             ("Dynamic", "", false, ""),
+            ("ExplicitError", "", false, ""),
+            ("ExplicitWarning", "", false, ""),
+            ("ExplicitInfo", "", false, ""),
+            ("ExplicitHint", "", false, ""),
+            ("ExplicitBoth", "", false, ""),
+            ("OptionalError", PUBLIC, false, "error"),
+            ("OptionalWarning", PUBLIC, false, "warning"),
+            ("OptionalInfo", PUBLIC, false, "info"),
+            ("OptionalHint", PUBLIC, false, "hint"),
+            ("OptionalBoth", PUBLIC, false, "both"),
+            ("DeclineBoth", PUBLIC, true, "both"),
             ("Fallback", "", false, ""),
         ] {
             let mut handler = syntax_handler(
@@ -156,14 +168,14 @@ fn probe(input: HookInvocation) -> Result<HookOutput, AddonError> {
     let read_word = || Regex::read(&p, &WORD).map_err(|_| invalid("missing word"));
     let word = read_word()?;
     let raw = word.text;
-    if matches!(key, "Fallback" | "Explicit" | "ExplicitAbsent" | "Dynamic")
-        && word.parsed.is_some()
-    {
+    let explicit = key.starts_with("Explicit") || key == "Dynamic";
+    if (key == "Fallback" || explicit) && word.parsed.is_some() {
         return Err(invalid("unexpected fixed result"));
     }
+    let mut report = Vec::new();
     let view = if key == "Fallback" {
         "fallback".into()
-    } else if matches!(key, "Explicit" | "ExplicitAbsent" | "Dynamic") {
+    } else if explicit {
         let (parser, text, offset) = match key {
             "Dynamic" => {
                 let Some(text) = raw
@@ -178,8 +190,8 @@ fn probe(input: HookInvocation) -> Result<HookOutput, AddonError> {
                 };
                 ("host.expression", text, "take(".len() as u64)
             }
-            "Explicit" => (PUBLIC, raw, 0),
-            _ => (MISSING, raw, 0),
+            "ExplicitAbsent" => (MISSING, raw, 0),
+            _ => (PUBLIC, raw, 0),
         };
         let mut span = word.span.clone();
         span.virtual_range.start += offset;
@@ -199,10 +211,14 @@ fn probe(input: HookInvocation) -> Result<HookOutput, AddonError> {
                 input: text.into(),
                 span,
                 expected_types: vec![],
-                options: if key == "Dynamic" {
-                    vec![]
-                } else {
-                    options("word")
+                options: match key {
+                    "Dynamic" => vec![],
+                    "ExplicitError" => options("error"),
+                    "ExplicitWarning" => options("warning"),
+                    "ExplicitInfo" => options("info"),
+                    "ExplicitHint" => options("hint"),
+                    "ExplicitBoth" => options("both"),
+                    _ => options("word"),
                 },
             });
             return Ok(output);
@@ -217,13 +233,17 @@ fn probe(input: HookInvocation) -> Result<HookOutput, AddonError> {
             .roots
             .first()
             .and_then(|id| result.nodes.iter().find(|n| n.node_id == *id));
+        report.extend_from_slice(&result.diagnostics);
+        if let Some(root) = root {
+            report.extend_from_slice(&root.diagnostics);
+        }
         describe(
             parser,
             result.status,
             text,
             root.map(|n| &n.span).unwrap_or(&span),
             root.and_then(|n| n.summary.as_ref()),
-            &result.diagnostics,
+            &report,
         )?
     } else {
         let c = word.parsed.ok_or_else(|| invalid("missing parsed word"))?;
@@ -255,14 +275,20 @@ fn probe(input: HookInvocation) -> Result<HookOutput, AddonError> {
         if !std::ptr::eq(c, second) || first != read()? {
             return Err(invalid("inconsistent repeated reads"));
         }
-        if key == "Decline" {
+        report.extend_from_slice(&c.diagnostics);
+        if matches!(key, "Decline" | "DeclineBoth") {
             if !matches!(c.status, ParseResultStatus::Success) || c.parser_id != PUBLIC {
                 return Err(invalid("decline requires successful child"));
             }
-            // This import is counted even though the trial's effects are rolled back.
-            if !catalog_data::registered_handler_matches(key, &p.registration_id).unwrap_or(false) {
+            // The observer runs only after reading the expected diagnostics.
+            // Reject either way, so rollback can be checked independently.
+            if (key == "Decline" || diagnostics::encode(&report) == diagnostics::combined())
+                && !catalog_data::registered_handler_matches(key, &p.registration_id)
+                    .unwrap_or(false)
+            {
                 return Err(invalid("missing route"));
             }
+            output.effects.diagnostics.extend(report);
             output.effects.diagnostics.push(Diagnostic {
                 code: "probe.discarded".into(),
                 message: first,
@@ -278,6 +304,13 @@ fn probe(input: HookInvocation) -> Result<HookOutput, AddonError> {
         }
         first
     };
+    if !report.is_empty() {
+        p.metadata.push(MetadataEntry {
+            key: "diagnostics".into(),
+            value: diagnostics::encode(&report),
+            owner_component_id: None,
+        });
+    }
     p.metadata.push(MetadataEntry {
         key: "child".into(),
         value: view,

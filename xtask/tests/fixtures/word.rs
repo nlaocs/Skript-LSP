@@ -4,6 +4,7 @@ use sdk::bindings::exports::nlaocs::skript_parser_addon::{
 };
 use sdk::bindings::nlaocs::skript_parser_addon::state_store;
 use sdk::wit::*;
+mod diagnostics;
 struct Word;
 
 fn invalid(message: &str) -> AddonError {
@@ -76,6 +77,21 @@ impl addon::Guest for Word {
         _: SourcePreparationContext,
     ) -> Result<SourcePreparationStatus, AddonError> {
         Err(invalid("unexpected preparation"))
+    }
+}
+
+fn related(message: &str, start: u64, end: u64) -> RelatedSpan {
+    let range = TextRange { start, end };
+    RelatedSpan {
+        message: message.into(),
+        span: MappedSpan {
+            virtual_range: range.clone(),
+            origins: vec![SourceOrigin {
+                original_range: range,
+                kind: OriginKind::Exact,
+                expansion: None,
+            }],
+        },
     }
 }
 
@@ -174,14 +190,64 @@ impl hooks::Guest for Word {
                     metadata: vec![],
                 }),
             });
+            if policy == "both" {
+                result.diagnostics.push(Diagnostic {
+                    code: "word.notice".into(),
+                    message: "check the token".into(),
+                    severity: DiagnosticSeverity::Warning,
+                    span: request.span.clone(),
+                    related: vec![related("last", 9, 10), related("first", 6, 7)],
+                });
+            }
+            let root = &mut result.nodes[0];
+            if matches!(policy, "info" | "both") {
+                root.diagnostics.push(Diagnostic {
+                    code: "word.info".into(),
+                    message: "token recognized".into(),
+                    severity: DiagnosticSeverity::Information,
+                    span: request.span.clone(),
+                    related: vec![related("digit", 9, 10)],
+                });
+            }
+            if matches!(policy, "hint" | "both") {
+                root.diagnostics.push(Diagnostic {
+                    code: "word.hint".into(),
+                    message: "inspect the prefix".into(),
+                    severity: DiagnosticSeverity::Hint,
+                    span: request.span.clone(),
+                    related: vec![related("prefix", 6, 9)],
+                });
+            }
         } else {
+            let (severity, related) = match policy {
+                "error" => (DiagnosticSeverity::Error, vec![related("start", 6, 7)]),
+                "warning" => (DiagnosticSeverity::Warning, vec![related("last", 8, 9)]),
+                _ => (DiagnosticSeverity::Error, vec![]),
+            };
             result.diagnostics.push(Diagnostic {
                 code: "word.mismatch".into(),
                 message: "expected a known word".into(),
-                severity: DiagnosticSeverity::Error,
+                severity,
                 span: request.span.clone(),
-                related: vec![],
+                related,
             });
+        }
+        let expected = match policy {
+            "error" => Some(r#""word.mismatch" "expected a known word" Error 6..9[Exact 6..9 None] => "start" 6..7[Exact 6..7 None]"#.to_owned()),
+            "warning" => Some(r#""word.mismatch" "expected a known word" Warning 6..9[Exact 6..9 None] => "last" 8..9[Exact 8..9 None]"#.to_owned()),
+            "info" => Some(r#""word.info" "token recognized" Information 6..10[Exact 6..10 None] => "digit" 9..10[Exact 9..10 None]"#.to_owned()),
+            "hint" => Some(r#""word.hint" "inspect the prefix" Hint 6..10[Exact 6..10 None] => "prefix" 6..9[Exact 6..9 None]"#.to_owned()),
+            "both" => Some(diagnostics::combined()),
+            _ => None,
+        };
+        if let Some(expected) = expected {
+            let mut sent = result.diagnostics.clone();
+            if let Some(root) = result.nodes.first() {
+                sent.extend_from_slice(&root.diagnostics);
+            }
+            if diagnostics::encode(&sent) != expected {
+                return Err(invalid("unexpected provider diagnostics"));
+            }
         }
         effects.parse_results.push(result);
         Ok(HookOutput {

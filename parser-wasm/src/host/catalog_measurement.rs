@@ -11,6 +11,7 @@ mod change_inputs;
 mod effect_fuel;
 mod lifecycle;
 mod probe_routes;
+mod regex_inputs;
 mod registration_host;
 mod trace;
 mod type_requirements;
