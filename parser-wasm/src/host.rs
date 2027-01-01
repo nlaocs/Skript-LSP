@@ -37,6 +37,8 @@ mod default_expression;
 mod dispatch_original;
 use dispatch_original::DispatchOriginal;
 mod native_expression_inputs;
+#[cfg(test)]
+mod owner_capture;
 mod type_expected;
 mod hook_calls;
 use hook_calls::HookCallLog;
@@ -14293,6 +14295,17 @@ fn resolve_registered_handler_bindings(
         .collect()
 }
 
+fn suffix_matches(
+    syntax: &Syntax,
+    kind: SyntaxKind,
+    suffix: &str,
+    skript_owned_only: bool,
+) -> bool {
+    syntax.kind() == catalog_syntax_kind(kind)
+        && (!skript_owned_only || syntax_is_owned_by_skript(syntax))
+        && syntax_element_class(syntax).is_some_and(|class| class.as_str().ends_with(suffix))
+}
+
 fn resolve_registered_handler_target(
     handler: &crate::bindings::nlaocs::skript_parser_addon::types::RegisteredSyntaxHandler,
     catalog: Option<&Catalog>,
@@ -14351,10 +14364,7 @@ fn resolve_registered_handler_target(
             RegisteredSyntaxHandlerTarget::ClassSuffix(suffix) => {
                 if let Some(catalog) = catalog {
                     for syntax in catalog.syntaxes().iter().filter(|syntax| {
-                        (!skript_owned_only || syntax_is_owned_by_skript(syntax))
-                            && syntax.kind() == catalog_syntax_kind(handler.kind)
-                            && syntax_element_class(syntax)
-                                .is_some_and(|class| class.as_str().ends_with(suffix))
+                        suffix_matches(syntax, handler.kind, suffix, skript_owned_only)
                     }) {
                         definition_ids.insert(syntax.definition_id().as_str().to_owned());
                         registration_ids.insert(syntax.registration_id().as_str().to_owned());
@@ -14989,7 +14999,7 @@ fn validate_manifest(
                 "{} handler {} needs required parser.condition v2 for native Expression captures",
                 manifest.component_id,handler.handler_id)});
         }
-        let mut bindings = BTreeSet::new();
+        let mut bindings = BTreeMap::new();
         for binding in &handler.capture_parsers {
             if binding.parser_id.trim().is_empty() {
                 return Err(HostError::InvalidManifest {
@@ -14999,14 +15009,18 @@ fn validate_manifest(
                     ),
                 });
             }
-            if !bindings.insert((binding.capture_index, binding.parser_id.as_str())) {
+            if let Some(previous) =
+                bindings.insert(binding.capture_index, binding.parser_id.as_str())
+            {
                 return Err(HostError::InvalidManifest {
                     message: format!(
-                        "{} repeats parser {} for capture {} in handler {}",
+                        "{} handler {} ({}) repeats capture {} with parsers {} and {}",
                         manifest.component_id,
-                        binding.parser_id,
+                        handler.handler_id,
+                        target_description,
                         binding.capture_index,
-                        target_description
+                        previous,
+                        binding.parser_id,
                     ),
                 });
             }
@@ -15207,16 +15221,12 @@ fn validate_manifest_catalog_bindings(
                     });
                 }
                 RegisteredSyntaxHandlerTarget::ClassSuffix(suffix) => {
-                    let kind = catalog_syntax_kind(handler.kind);
+                    let core = manifest.component_id == CORE_LIBRARY_COMPONENT_ID;
                     let definitions = catalog
                         .syntaxes()
                         .iter()
-                        .filter(|syntax| syntax.kind() == kind)
-                        .filter_map(|syntax| {
-                            syntax_element_class(syntax)
-                                .filter(|element_class| element_class.as_str().ends_with(suffix))
-                                .map(|_| syntax.definition_id().as_str())
-                        })
+                        .filter(|syntax| suffix_matches(syntax, handler.kind, suffix, core))
+                        .map(|syntax| syntax.definition_id().as_str())
                         .collect::<BTreeSet<_>>();
                     if definitions.len() > 1 {
                         return Err(HostError::InvalidManifest {
