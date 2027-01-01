@@ -4111,7 +4111,9 @@ impl PatternMatchHooks for WasmPatternHooks<'_> {
             .config
             .syntax_catalog
             .as_deref()
-            .and_then(|catalog| registered_syntax_identity(catalog, kind, registration_id));
+            .and_then(|catalog| {
+                registered_syntax_identity_at(catalog, kind, registration_id, Some(pattern_index))
+            });
         let identity = static_identity.or_else(|| {
             self.dynamic_snapshot.and_then(|snapshot| {
                 let expected_kind = catalog_match_syntax_kind(kind);
@@ -9497,6 +9499,15 @@ fn registered_syntax_identity<'a>(
     kind: MatchSyntaxKind,
     registration_id: &str,
 ) -> Option<RegisteredSyntaxIdentity<'a>> {
+    registered_syntax_identity_at(catalog, kind, registration_id, None)
+}
+
+fn registered_syntax_identity_at<'a>(
+    catalog: &'a Catalog,
+    kind: MatchSyntaxKind,
+    registration_id: &str,
+    pattern_index: Option<usize>,
+) -> Option<RegisteredSyntaxIdentity<'a>> {
     let kind = catalog_match_syntax_kind(kind);
     let syntaxes = catalog.syntax_by_registration_id(registration_id);
     let mut matches = syntaxes.iter().filter(|syntax| syntax.kind() == kind);
@@ -9504,12 +9515,17 @@ fn registered_syntax_identity<'a>(
     if matches.next().is_some() {
         return None;
     }
+    // A generated handler binds an index and source from the same registration.
+    let pattern_source = match pattern_index {
+        Some(index) => Some(syntax.common()?.patterns.get(index)?.source.as_str()),
+        None => None,
+    };
     Some(RegisteredSyntaxIdentity {
         kind,
         definition_id: syntax.definition_id().as_str(),
         registration_id: syntax.registration_id().as_str(),
-        pattern_index: None,
-        pattern_source: None,
+        pattern_index,
+        pattern_source,
         tags: None,
         mark: None,
         dynamic_handler: None,
