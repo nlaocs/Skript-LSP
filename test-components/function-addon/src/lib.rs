@@ -65,6 +65,7 @@ impl addon::Guest for FunctionAddon {
                     metadata: vec![],
                 },
             }],
+            binding_plan: None,
             registered_syntax_handlers: vec![],
             catalog_annotations: vec![],
             state_namespaces: vec![StateNamespaceDeclaration {

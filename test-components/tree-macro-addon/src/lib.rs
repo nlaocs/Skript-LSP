@@ -119,6 +119,7 @@ impl addon::Guest for TreeMacroAddon {
                     selector: empty_selector(),
                 },
             ],
+            binding_plan: None,
             registered_syntax_handlers: Vec::new(),
             catalog_annotations: Vec::new(),
             state_namespaces: vec![StateNamespaceDeclaration {

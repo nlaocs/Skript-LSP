@@ -45,7 +45,7 @@ pub(crate) fn handlers() -> Vec<RegisteredSyntaxHandler> {
     let mut handlers = Vec::new();
     delay::register(&mut handlers);
     eff_cancel_event::register(&mut handlers);
-    eff_change::register(&mut handlers);
+    handlers.extend(BOUND.declarations());
     eff_command::register(&mut handlers);
     eff_continue::register(&mut handlers);
     eff_copy::register(&mut handlers);
@@ -102,10 +102,16 @@ pub(crate) fn parse(input: HookInvocation) -> Result<HookOutput, AddonError> {
 
 type EffectResolver = fn(EffectPayload) -> Option<HookOutput>;
 
-const RESOLVERS: &[EffectResolver] = &[
-    delay::resolve,
-    eff_cancel_event::resolve,
-    eff_change::resolve,
+// Bound rules run in their original slot in the aggregate effect hook.
+static BOUND: std::sync::LazyLock<skript_addon_sdk::Bindings<EffectResolver>> =
+    std::sync::LazyLock::new(|| {
+        let mut bindings = skript_addon_sdk::Bindings::new();
+        eff_change::bind(&mut bindings);
+        bindings
+    });
+
+const BEFORE_BOUND: &[EffectResolver] = &[delay::resolve, eff_cancel_event::resolve];
+const AFTER_BOUND: &[EffectResolver] = &[
     eff_command::resolve,
     eff_continue::resolve,
     eff_copy::resolve,
@@ -133,7 +139,16 @@ const RESOLVERS: &[EffectResolver] = &[
 fn resolve_handlers(mut payload: EffectPayload) -> HookOutput {
     let mut effects = empty_effects();
     let mut matched = false;
-    for resolver in RESOLVERS {
+    let registration = payload
+        .candidate
+        .as_ref()
+        .map(|candidate| candidate.registration_id.clone());
+    let bound = BOUND.matching(|key| {
+        registration
+            .as_deref()
+            .is_some_and(|id| crate::runtime::handler_matches(key, id))
+    });
+    for resolver in BEFORE_BOUND.iter().chain(bound).chain(AFTER_BOUND) {
         let Some(mut output) = resolver(payload.clone()) else {
             continue;
         };

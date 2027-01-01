@@ -138,6 +138,7 @@ impl addon::Guest for EffectAddon {
                     selector: empty_selector(),
                 },
             ],
+            binding_plan: None,
             registered_syntax_handlers: Vec::new(),
             catalog_annotations: vec![CatalogAnnotation {
                 target: CatalogAnnotationTarget::Registration(REPLACE_REGISTRATION.to_owned()),

@@ -37,6 +37,10 @@ mod default_expression;
 mod dispatch_original;
 use dispatch_original::DispatchOriginal;
 mod native_expression_inputs;
+mod registration;
+pub use registration::RegistrationReport;
+#[cfg(test)]
+mod registration_matrix;
 #[cfg(test)]
 mod owner_capture;
 mod type_expected;
@@ -2973,6 +2977,9 @@ struct ComponentEntry {
     component: Component,
     manifest: ComponentManifest,
     registered_handler_bindings: Vec<WitRegisteredHandlerBinding>,
+    excluded_handlers: BTreeMap<String, String>,
+    // Retain the pre-selection identity as restart also covers inactive declarations.
+    declared_manifest: Option<String>,
     store: Store<StoreData>,
     bindings: ParserAddon,
     load_order: usize,
@@ -9354,6 +9361,7 @@ fn registered_handler_target_matches(
             id == definition_id
                 && binding.is_some_and(|binding| {
                     binding.definition_ids.iter().any(|id| id == definition_id)
+                        && binding.registration_ids.iter().any(|id| id == registration_id)
                 })
         }
         RegisteredSyntaxHandlerTarget::Registration(id) => {
@@ -12984,6 +12992,13 @@ impl ParserHost {
             if self.components[candidate.component_index].unloaded {
                 continue;
             }
+            if !registration::accepts(
+                &self.components[candidate.component_index],
+                &candidate.subscription.id,
+                &payload,
+            ) {
+                continue;
+            }
             if selector_match(
                 &candidate.subscription.selector,
                 &payload,
@@ -13732,13 +13747,21 @@ impl ParserHost {
             .map_err(|error| {
                 classify_wasmtime_error(component_id.clone(), "restart manifest", error)
             })?;
-        validate_manifest(&manifest, &self.capabilities)?;
-        if let Some(catalog) = self.config.syntax_catalog.as_deref() {
-            validate_manifest_catalog_bindings(&manifest, catalog)?;
-        }
+        let declared_manifest = registration::restart_identity(&manifest);
+        let RegistrationReport { active, excluded } = registration::prepare(
+            &mut manifest,
+            self.config.syntax_catalog.as_deref(),
+            &self.capabilities,
+        )?;
         stamp_catalog_annotation_owners(&mut manifest);
-        let handler_bindings =
-            resolve_registered_handler_bindings(&manifest, self.config.syntax_catalog.as_deref());
+        let handler_bindings = active;
+        if entry.declared_manifest != declared_manifest || entry.excluded_handlers != excluded {
+            return Err(HostError::Runtime {
+                component_id,
+                operation: "restart after cancellation",
+                message: "restarted manifest or binding exclusions changed".into(),
+            });
+        }
         validate_restart_identity(
             &entry.manifest,
             &manifest,
@@ -13810,7 +13833,6 @@ impl ParserHost {
         bytes: &[u8],
         mandatory_core: bool,
     ) -> Result<ComponentInfo, HostError> {
-        self.revoke_completion_types();
         if bytes.is_empty() && mandatory_core {
             return Err(HostError::CoreLibraryMissing);
         }
@@ -13849,10 +13871,12 @@ impl ParserHost {
             .nlaocs_skript_parser_addon_addon()
             .call_manifest(&mut store)
             .map_err(|error| classify_wasmtime_error(loading_id.to_owned(), "manifest", error))?;
-        validate_manifest(&manifest, &self.capabilities)?;
-        if let Some(catalog) = self.config.syntax_catalog.as_deref() {
-            validate_manifest_catalog_bindings(&manifest, catalog)?;
-        }
+        let declared_manifest = registration::restart_identity(&manifest);
+        let RegistrationReport { active, excluded } = registration::prepare(
+            &mut manifest,
+            self.config.syntax_catalog.as_deref(),
+            &self.capabilities,
+        )?;
         store.data_mut().interrupt_safe = component_promises(
             &manifest.capabilities,
             crate::CAPABILITY_EPOCH_CANCELLATION_RESTART_SAFE,
@@ -13896,8 +13920,7 @@ impl ParserHost {
                 registry.begin_initial_update(manifest.component_id.clone(), load_order)
             })
             .transpose()?;
-        let registered_handler_bindings =
-            resolve_registered_handler_bindings(&manifest, self.config.syntax_catalog.as_deref());
+        let registered_handler_bindings = active;
         store.data_mut().registered_handler_bindings = registered_handler_bindings.clone();
         let profile = host_profile(
             &self.capabilities,
@@ -13926,7 +13949,6 @@ impl ParserHost {
         }
         let prepared=source_preparation::run(&self.config,&manifest.component_id,&component_sha256,&manifest,&mut store,&bindings,self.native_cancellation.clone(),&mut self.source_preparation_clock)?;
         let preparation_generation=prepared.generation;
-        source_preparation::record_report(&mut self.source_preparation_reports,&mut self.source_preparation_reports_dropped,prepared);
         let namespaces = namespace_declarations(&manifest);
         self.state_store
             .register_component(&manifest.component_id, &namespaces)
@@ -13940,6 +13962,12 @@ impl ParserHost {
             update.commit()?;
         }
 
+        source_preparation::record_report(
+            &mut self.source_preparation_reports,
+            &mut self.source_preparation_reports_dropped,
+            prepared,
+        );
+        self.revoke_completion_types();
         let component_index = self.components.len();
         let info = ComponentInfo {
             component_id: manifest.component_id.clone(),
@@ -13955,6 +13983,8 @@ impl ParserHost {
             component,
             manifest,
             registered_handler_bindings,
+            excluded_handlers: excluded,
+            declared_manifest,
             store,
             bindings,
             load_order,
@@ -14311,85 +14341,25 @@ fn resolve_registered_handler_target(
     catalog: Option<&Catalog>,
     skript_owned_only: bool,
 ) -> (Vec<String>, Vec<String>) {
-    let mut definition_ids = BTreeSet::new();
-    let mut registration_ids = BTreeSet::new();
-    for target in &handler.targets {
-        match target {
-            RegisteredSyntaxHandlerTarget::DynamicHandler(_) => {}
-            RegisteredSyntaxHandlerTarget::Definition(id) => {
-                definition_ids.insert(id.clone());
-                if let Some(catalog) = catalog {
-                    registration_ids.extend(
-                        catalog
-                            .syntaxes()
-                            .iter()
-                            .filter(|syntax| {
-                                !skript_owned_only || syntax_is_owned_by_skript(syntax)
-                            })
-                            .filter(|syntax| syntax.kind() == catalog_syntax_kind(handler.kind))
-                            .filter(|syntax| syntax.definition_id().as_str() == id)
-                            .map(|syntax| syntax.registration_id().as_str().to_owned()),
-                    );
+    let mut definitions = Vec::new();
+    let mut registrations = Vec::new();
+    if let Some(catalog) = catalog {
+        for syntax in catalog.syntaxes() {
+            if handler.targets.iter().any(|target| {
+                registration::matches_target(syntax, handler.kind, target, skript_owned_only)
+            }) {
+                let definition = syntax.definition_id().as_str();
+                let registration = syntax.registration_id().as_str();
+                if !definitions.iter().any(|id| id == definition) {
+                    definitions.push(definition.to_owned());
                 }
-            }
-            RegisteredSyntaxHandlerTarget::Registration(id) => {
-                registration_ids.insert(id.clone());
-                if let Some(catalog) = catalog {
-                    definition_ids.extend(
-                        catalog
-                            .syntaxes()
-                            .iter()
-                            .filter(|syntax| {
-                                !skript_owned_only || syntax_is_owned_by_skript(syntax)
-                            })
-                            .filter(|syntax| syntax.kind() == catalog_syntax_kind(handler.kind))
-                            .filter(|syntax| syntax.registration_id().as_str() == id)
-                            .map(|syntax| syntax.definition_id().as_str().to_owned()),
-                    );
-                }
-            }
-            RegisteredSyntaxHandlerTarget::ParserClass(parser_class) => {
-                if let Some(catalog) = catalog {
-                    for syntax in catalog.syntaxes().iter().filter(|syntax| {
-                        (!skript_owned_only || syntax_is_owned_by_skript(syntax))
-                            && syntax.kind() == catalog_syntax_kind(handler.kind)
-                            && syntax_parser_class(syntax)
-                                .is_some_and(|class| class.as_str() == parser_class)
-                    }) {
-                        definition_ids.insert(syntax.definition_id().as_str().to_owned());
-                        registration_ids.insert(syntax.registration_id().as_str().to_owned());
-                    }
-                }
-            }
-            RegisteredSyntaxHandlerTarget::ClassSuffix(suffix) => {
-                if let Some(catalog) = catalog {
-                    for syntax in catalog.syntaxes().iter().filter(|syntax| {
-                        suffix_matches(syntax, handler.kind, suffix, skript_owned_only)
-                    }) {
-                        definition_ids.insert(syntax.definition_id().as_str().to_owned());
-                        registration_ids.insert(syntax.registration_id().as_str().to_owned());
-                    }
-                }
-            }
-            RegisteredSyntaxHandlerTarget::SuperClass(super_class) => {
-                if let Some(catalog) = catalog {
-                    for syntax in catalog.syntaxes().iter().filter(|syntax| {
-                        (!skript_owned_only || syntax_is_owned_by_skript(syntax))
-                            && syntax.kind() == catalog_syntax_kind(handler.kind)
-                            && syntax_super_class(syntax)
-                                .is_some_and(|class| class.as_str() == super_class)
-                    }) {
-                        definition_ids.insert(syntax.definition_id().as_str().to_owned());
-                        registration_ids.insert(syntax.registration_id().as_str().to_owned());
-                    }
+                if !registrations.iter().any(|id| id == registration) {
+                    registrations.push(registration.to_owned());
                 }
             }
         }
     }
-    (
-        definition_ids.into_iter().collect(),
-        registration_ids.into_iter().collect(),
-    )
+    (definitions, registrations)
 }
 
 fn syntax_is_owned_by_skript(syntax: &Syntax) -> bool {
@@ -15221,6 +15191,11 @@ fn validate_manifest_catalog_bindings(
                     });
                 }
                 RegisteredSyntaxHandlerTarget::ClassSuffix(suffix) => {
+                    // A binding plan resolves each suffix within its declared provider,
+                    // version and pattern constraints before testing uniqueness.
+                    if manifest.binding_plan.is_some() {
+                        continue;
+                    }
                     let core = manifest.component_id == CORE_LIBRARY_COMPONENT_ID;
                     let definitions = catalog
                         .syntaxes()
@@ -18438,7 +18413,7 @@ mod tests {
         let manifest=ComponentManifest {
             component_id:"test.dynamic-order-v2".into(),component_version:"1".into(),abi:AbiVersion {major:crate::ABI_VERSION.major,minor:crate::ABI_VERSION.minor},
             capabilities:vec![CapabilityRequirement {id:CAPABILITY_DYNAMIC_SYNTAX.into(),minimum_version:2,required:true}],
-            subscriptions:vec![],registered_syntax_handlers:vec![],catalog_annotations:vec![],state_namespaces:vec![],
+            subscriptions:vec![],binding_plan: None, registered_syntax_handlers:vec![],catalog_annotations:vec![],state_namespaces:vec![],
             incremental_body_handler_subscriptions:vec![],incremental_body_subscriptions:vec![],
             incremental_header_handlers:vec![],incremental_local_subscriptions:vec![],
         };
@@ -19787,6 +19762,7 @@ mod tests {
             abi: WitAbiVersion { major: 2, minor: 0 },
             capabilities: Vec::new(),
             subscriptions: Vec::new(),
+            binding_plan: None,
             registered_syntax_handlers: Vec::new(),
             catalog_annotations: Vec::new(),
             state_namespaces: Vec::new(),
@@ -19833,6 +19809,7 @@ mod tests {
                 required: true,
             }],
             subscriptions: vec![subscription],
+            binding_plan: None,
             registered_syntax_handlers: Vec::new(),
             catalog_annotations: Vec::new(),
             state_namespaces: Vec::new(),
@@ -19894,6 +19871,7 @@ mod tests {
                 required: true,
             }],
             subscriptions: vec![subscription],
+            binding_plan: None,
             registered_syntax_handlers: Vec::new(),
             catalog_annotations: Vec::new(),
             state_namespaces: Vec::new(),
@@ -19955,6 +19933,7 @@ mod tests {
                 required: true,
             }],
             subscriptions: vec![subscription],
+            binding_plan: None,
             registered_syntax_handlers: Vec::new(),
             catalog_annotations: Vec::new(),
             state_namespaces: Vec::new(),
@@ -20062,6 +20041,7 @@ mod tests {
                 required: true,
             }],
             subscriptions: vec![subscription],
+            binding_plan: None,
             registered_syntax_handlers: Vec::new(),
             catalog_annotations: Vec::new(),
             state_namespaces: Vec::new(),
@@ -20122,6 +20102,7 @@ mod tests {
                 required: true,
             }],
             subscriptions: vec![subscription],
+            binding_plan: None,
             registered_syntax_handlers: vec![RegisteredSyntaxHandler {
                 handler_id: "test.sec-conditional".to_owned(),
                 kind: SyntaxKind::Section,
@@ -20719,6 +20700,7 @@ mod tests {
             },
             capabilities: Vec::new(),
             subscriptions: Vec::new(),
+            binding_plan: None,
             registered_syntax_handlers: Vec::new(),
             catalog_annotations: annotations,
             state_namespaces: Vec::new(),
@@ -20791,6 +20773,7 @@ mod tests {
                 required: true,
             }],
             subscriptions: vec![subscription.clone()],
+            binding_plan: None,
             registered_syntax_handlers: handlers,
             catalog_annotations: Vec::new(),
             state_namespaces: Vec::new(),

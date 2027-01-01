@@ -195,6 +195,7 @@ impl addon::Guest for TypeParserAddon {
                     selector: empty_selector(),
                 },
             ],
+            binding_plan: None,
             registered_syntax_handlers: vec![
                 registered_handler(HANDLER_ID, NUMBER_PARSER_CLASS),
                 registered_handler("test.type-parser-addon.block-data", BLOCK_DATA_PARSER_CLASS),

@@ -9,9 +9,23 @@ use crate::{
 
 pub use wit::HostProfile;
 
-/// An initialization-only addon. It declares no hook or macro subscriptions.
+use crate::{ActiveBindings, Bindings, Handler};
+use std::{any::TypeId, cell::RefCell, collections::HashMap};
+
+#[derive(Default)]
+struct Dispatch {
+    pending: Option<Bindings>,
+    active: Option<ActiveBindings<Handler>>,
+}
+
+thread_local! {
+    // A Wasm instance exports one addon. Keep native test addons separate too.
+    static TABLES: RefCell<HashMap<TypeId, Dispatch>> = RefCell::new(HashMap::new());
+}
+
+/// A parser addon with optional static effect and expression handlers.
 /// The SDK checks the host profile before calling the author's initializer.
-pub trait Addon {
+pub trait Addon: 'static {
     /// Stable component identity.
     const ID: &'static str;
     /// Addon version, independent of the SDK and parser ABI.
@@ -22,6 +36,9 @@ pub trait Addon {
         Vec::new()
     }
 
+    /// Describe the handlers once when the host requests the manifest.
+    fn register(_bindings: &mut Bindings) {}
+
     /// Return an error message to decline the host.
     fn initialize(_profile: &HostProfile) -> Result<(), String> {
         Ok(())
@@ -30,7 +47,9 @@ pub trait Addon {
 
 impl<A: Addon> addon::Guest for A {
     fn manifest() -> wit::ComponentManifest {
-        wit::ComponentManifest {
+        let mut bindings = Bindings::new();
+        A::register(&mut bindings);
+        let manifest = wit::ComponentManifest {
             component_id: A::ID.into(),
             component_version: A::VERSION.into(),
             abi: wit::AbiVersion {
@@ -45,15 +64,20 @@ impl<A: Addon> addon::Guest for A {
                     required: c.required,
                 })
                 .collect(),
-            subscriptions: Vec::new(),
-            registered_syntax_handlers: Vec::new(),
+            subscriptions: bindings.subscriptions(),
+            binding_plan: Some(bindings.plan()),
+            registered_syntax_handlers: bindings.declarations(),
             catalog_annotations: Vec::new(),
             state_namespaces: Vec::new(),
             incremental_local_subscriptions: Vec::new(),
             incremental_header_handlers: Vec::new(),
             incremental_body_subscriptions: Vec::new(),
             incremental_body_handler_subscriptions: Vec::new(),
-        }
+        };
+        TABLES.with_borrow_mut(|tables| {
+            tables.entry(TypeId::of::<A>()).or_default().pending = Some(bindings);
+        });
+        manifest
     }
 
     fn initialize(profile: HostProfile) -> Result<(), wit::CompatibilityError> {
@@ -73,6 +97,24 @@ impl<A: Addon> addon::Guest for A {
             kind: wit::CompatibilityErrorKind::InvalidManifest,
             subject: A::ID.into(),
             message,
+        })?;
+        let ids = profile
+            .registered_handler_bindings
+            .iter()
+            .map(|binding| binding.handler_id.as_str())
+            .collect::<Vec<_>>();
+        TABLES.with_borrow_mut(|tables| {
+            let table = tables.entry(TypeId::of::<A>()).or_default();
+            let pending = table
+                .pending
+                .take()
+                .ok_or_else(|| wit::CompatibilityError {
+                    kind: wit::CompatibilityErrorKind::InvalidManifest,
+                    subject: A::ID.into(),
+                    message: "initialization requires a fresh manifest".into(),
+                })?;
+            table.active = Some(pending.finish(&ids));
+            Ok(())
         })
     }
 
@@ -124,8 +166,18 @@ impl<A: Addon> semantic_transfer::Guest for A {
 }
 
 impl<A: Addon> hooks::Guest for A {
-    fn invoke(_: wit::HookInvocation) -> Result<wit::HookOutput, wit::AddonError> {
-        Err(unsupported())
+    fn invoke(input: wit::HookInvocation) -> Result<wit::HookOutput, wit::AddonError> {
+        let callback = TABLES
+            .with_borrow(|tables| {
+                tables
+                    .get(&TypeId::of::<A>())?
+                    .active
+                    .as_ref()?
+                    .callback(&input.context.subscription_id)
+                    .copied()
+            })
+            .ok_or_else(unsupported)?;
+        callback(input)
     }
 }
 

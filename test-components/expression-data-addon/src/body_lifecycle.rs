@@ -47,7 +47,7 @@ impl addon::Guest for BodyLifecycleAddon {
                     priority:100,mode:HookMode::Transform,capability_id:CAPABILITY_EXPRESSION_PARSER.into(),selector:selector()},
                 HookSubscription {id:EXIT.into(),target:HookTarget::SyntaxKind(SyntaxKind::Structure),phase:HookPhase::Structure,
                     priority:100,mode:HookMode::Transform,capability_id:CAPABILITY_STRUCTURE_PARSER.into(),selector:selector()},
-            ],registered_syntax_handlers:vec![],catalog_annotations:vec![],
+            ],binding_plan: None, registered_syntax_handlers:vec![],catalog_annotations:vec![],
             state_namespaces:vec![StateNamespaceDeclaration {name:NAMESPACE.into(),visibility:StateNamespaceVisibility::Private,
                 schema_id:SCHEMA.into(),schema_version:1,readers:vec![],writers:vec![]}],
         }

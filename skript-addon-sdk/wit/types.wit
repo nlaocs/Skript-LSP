@@ -1,4 +1,4 @@
-package nlaocs:skript-parser-addon@0.50.0;
+package nlaocs:skript-parser-addon@0.51.0;
 
 interface types {
     /// Stable location of one top-level SSG JSON object in an exact retained source.
@@ -342,6 +342,23 @@ interface types {
         handler-ids: list<string>,
     }
 
+    /// Each rule refers to a single static declaration and its dedicated
+    /// subscription of the same name. Repeated SDK keys have no winner.
+    record binding-rule {
+        handler-id: string,
+        provider: option<string>,
+        provider-version: option<string>,
+        required: bool,
+        duplicate: bool,
+    }
+
+    /// Groups are indivisible. Only handlers remaining after group resolution
+    /// may appear in the initialization profile for this plan.
+    record binding-plan {
+        rules: list<binding-rule>,
+        groups: list<list<string>>,
+    }
+
     /// An optional parser.project-stable-semantics v1 requirement promises that
     /// semantic outputs depend only on immutable initialized inputs and the
     /// current complete document pipeline. Fresh document-private Parse and
@@ -454,6 +471,8 @@ interface types {
         incremental-body-subscriptions: list<string>,
         incremental-body-handler-subscriptions: list<incremental-body-handler-subscription>,
         registered-syntax-handlers: list<registered-syntax-handler>,
+        /// None retains aggregate hooks and runtime dynamic registrations.
+        binding-plan: option<binding-plan>,
         catalog-annotations: list<catalog-annotation>,
         state-namespaces: list<state-namespace-declaration>,
     }

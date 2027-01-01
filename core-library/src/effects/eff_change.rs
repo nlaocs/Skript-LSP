@@ -1,7 +1,7 @@
 use crate::nlaocs::skript_parser_addon::types::{
     Diagnostic, DiagnosticSeverity, DynamicMultiplicity, EffectPayload,
     ExpressionPossibleReturnTypesState, HookDecision, HookOutput, HookPayload, MappedSpan,
-    ParseSummary, ParsedCapture, RegisteredSyntaxHandler, RegisteredSyntaxHandlerTarget, Rejection,
+    ParseSummary, ParsedCapture, RegisteredSyntaxHandlerTarget, Rejection,
     SyntaxKind,
 };
 use crate::{
@@ -70,29 +70,19 @@ struct ChangeOperation {
     changer_capture: Option<u64>,
 }
 
-pub(super) fn register(handlers: &mut Vec<RegisteredSyntaxHandler>) {
-    handlers.push(RegisteredSyntaxHandler {
-        handler_id: HANDLER_ID.to_owned(),
-        kind: SyntaxKind::Effect,
-        phase: crate::nlaocs::skript_parser_addon::types::HookPhase::Effect,
-        targets: vec![RegisteredSyntaxHandlerTarget::ClassSuffix(
-            CLASS_SUFFIX.to_owned(),
-        )],
-        pattern_indices: Vec::new(),
-        pattern_sources: Vec::new(),
-        required_tags: Vec::new(),
-        forbidden_tags: Vec::new(),
-        marks: Vec::new(),
-        capture_parsers: Vec::new(),
-        context_requirements: Vec::new(),
-    });
+pub(super) fn bind(bindings: &mut skript_addon_sdk::Bindings<super::EffectResolver>) {
+    bindings.bind(
+        skript_addon_sdk::syntax_handler(
+            HANDLER_ID,
+            SyntaxKind::Effect,
+            RegisteredSyntaxHandlerTarget::ClassSuffix(CLASS_SUFFIX.to_owned()),
+        ),
+        resolve,
+    );
 }
 
-pub(super) fn resolve(mut payload: EffectPayload) -> Option<HookOutput> {
+fn resolve(mut payload: EffectPayload) -> Option<HookOutput> {
     let candidate = payload.candidate.as_ref()?;
-    if !crate::runtime::handler_matches(HANDLER_ID, &candidate.registration_id) {
-        return None;
-    }
     let Some(operation) = change_operation(candidate.pattern_index, &candidate.pattern) else {
         return Some(continue_with_warning(
             payload.clone(),

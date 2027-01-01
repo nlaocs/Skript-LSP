@@ -189,6 +189,7 @@ mod tests {
                 priority:0,mode:HookMode::Transform,capability_id:capability.into(),selector:HookSelector {
                     pattern_index:None,pattern_source:None,mark:None,tags:vec![],captures:vec![],
                     return_type:None,multiplicity:None,metadata:vec![]}}],
+            binding_plan: None,
             registered_syntax_handlers:vec![RegisteredSyntaxHandler {handler_id:"test.native".into(),kind,phase,
                 targets:vec![RegisteredSyntaxHandlerTarget::ClassSuffix(".Native".into())],pattern_indices:vec![],
                 pattern_sources:vec![],required_tags:vec![],forbidden_tags:vec![],marks:vec![],capture_parsers:vec![],

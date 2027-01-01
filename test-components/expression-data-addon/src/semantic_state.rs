@@ -34,6 +34,7 @@ impl addon::Guest for SemanticStateAddon {
             subscriptions:vec![HookSubscription {id:"state".into(),target:HookTarget::SyntaxKind(SyntaxKind::Structure),
                 phase:HookPhase::Structure,priority:100,mode:HookMode::Observe,capability_id:CAPABILITY_STRUCTURE_PARSER.into(),
                 selector:HookSelector {pattern_index:None,pattern_source:None,mark:None,tags:vec![],captures:vec![],return_type:None,multiplicity:None,metadata:vec![]}}],
+            binding_plan: None,
             registered_syntax_handlers:vec![],catalog_annotations:vec![],state_namespaces:vec![
                 StateNamespaceDeclaration {name:NS.into(),visibility:StateNamespaceVisibility::Private,schema_id:SCHEMA.into(),schema_version:1,readers:vec![],writers:vec![]},
                 StateNamespaceDeclaration {name:format!("{ID}.shared"),visibility:StateNamespaceVisibility::Shared,schema_id:SCHEMA.into(),schema_version:1,readers:vec![],writers:vec![]},

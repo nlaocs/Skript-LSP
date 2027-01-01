@@ -158,4 +158,11 @@ cargo package --locked -p skript-addon-sdk
 export SKRIPT_GUEST_DIR="$(mktemp -d)/guests"
 python3 xtask/tests/external.py target/package/skript-addon-sdk-0.1.0.crate target/debug/xtask "$SKRIPT_GUEST_DIR"
 cargo test --locked -p bundled-core --test external_addon -- --ignored --nocapture
+cargo run --locked -p xtask -- build-test-components
+cargo test --locked -p parser-wasm --lib registration_host:: -- --ignored --nocapture --test-threads=1
+cargo test --locked -p parser-wasm --lib registration_matrix:: -- --nocapture
 ```
+
+The script also builds [static syntax handlers](tests/fixtures/syntax.rs). The host
+tests check actual callbacks and completion routes during catalog replacement,
+initialization failure and retry. They require WIT 0.51.0 and ABI 33.0.

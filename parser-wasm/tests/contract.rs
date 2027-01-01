@@ -127,7 +127,7 @@ fn wit_root() -> PathBuf {
 fn wit_package_resolves_with_the_expected_world_and_exports() {
     assert_eq!(
         parser_wasm::ABI_VERSION,
-        parser_wasm::AbiVersion::new(32, 0)
+        parser_wasm::AbiVersion::new(33, 0)
     );
 
     let wit = wit_root();
@@ -144,7 +144,7 @@ fn wit_package_resolves_with_the_expected_world_and_exports() {
             .as_ref()
             .map(ToString::to_string)
             .as_deref(),
-        Some("0.50.0")
+        Some("0.51.0")
     );
 
     let world = package
@@ -317,6 +317,7 @@ fn host_bindings_expose_typed_hook_contract() {
             required: true,
         }],
         subscriptions: vec![subscription],
+        binding_plan: None,
         registered_syntax_handlers: Vec::new(),
         catalog_annotations: Vec::new(),
         state_namespaces: Vec::new(),

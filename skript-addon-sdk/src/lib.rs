@@ -21,6 +21,12 @@ pub mod bindings {
 #[cfg(feature = "guest")]
 mod guest;
 #[cfg(feature = "guest")]
+mod registration;
+#[cfg(feature = "guest")]
+pub use bindings::nlaocs::skript_parser_addon::types as wit;
+#[cfg(feature = "guest")]
+pub use registration::{ActiveBindings, Bindings, Handler, syntax_handler};
+#[cfg(feature = "guest")]
 pub use guest::{Addon, HostProfile};
 
 /// Export an [Addon] or a complete implementation of the generated guest traits.

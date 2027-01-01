@@ -140,13 +140,24 @@ def variants(guest, sdk, tool, out):
     # Only the isolated test copy advertises an incompatible runtime ABI.
     contract = sdk / "src/contract.rs"
     saved = contract.read_bytes()
-    version = b"AbiVersion::new(32, 0)"
+    version = b"AbiVersion::new(33, 0)"
     assert saved.count(version) == 1
     try:
-        contract.write_bytes(saved.replace(version, b"AbiVersion::new(33, 0)"))
+        contract.write_bytes(saved.replace(version, b"AbiVersion::new(34, 0)"))
         build(guest, GUEST, tool, out / "abi.wasm")
     finally:
         contract.write_bytes(saved)
+
+
+def registered_guests(guest, tool, out):
+    template = (Path(__file__).parent / "fixtures/syntax.rs").read_text(encoding="utf-8")
+    variant = 'const VARIANT: &str = "change";'
+    assert template.count(variant) == 1
+    for name in ("change", "witness", "refuse", "trap", "pair", "required",
+                 "all", "overlap", "duplicate", "conflict"):
+        source = template.replace(variant, f'const VARIANT: &str = "{name}";')
+        build(guest, source, tool, out / f"{name}.wasm")
+    (guest / "src/lib.rs").write_text(GUEST, encoding="utf-8")
 
 
 def incompatible_worlds(folder, sdk, tool, out):
@@ -194,6 +205,7 @@ def main(archive, executable, out):
         check_dependencies(guest, sdk, "sdk" if name == "renamed" else "skript-addon-sdk")
         if name == "renamed":
             variants(guest, sdk, tool, out)
+            registered_guests(guest, tool, out)
     incompatible_worlds(out / "incompatible", sdk, tool, out)
 
 

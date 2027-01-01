@@ -10,6 +10,8 @@ mod lifecycle;
 mod type_requirements;
 mod boundary;
 mod effect_fuel;
+mod change_control;
+mod registration_host;
 
 pub(super) fn record_fuel_fault(error:&wasmtime::Error) { effect_fuel::record_fault(error); }
 

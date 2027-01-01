@@ -131,6 +131,7 @@ impl addon::Guest for CatalogDataAddon {
                 capability_id: CAPABILITY_HOOKS.to_owned(),
                 selector: empty_selector(),
             }],
+            binding_plan: None,
             registered_syntax_handlers: Vec::new(),
             catalog_annotations: Vec::new(),
             state_namespaces: Vec::new(),

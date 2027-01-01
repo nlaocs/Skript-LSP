@@ -72,3 +72,36 @@ xtask check-component guest.wasm
 Only use the component after a successful command. Component validation checks
 the WIT world. The parser host checks the manifest, ABI and capabilities and
 calls the initializer when it loads the component.
+
+## Binding a registered syntax
+
+WIT 0.51.0 adds a typed binding plan to the manifest. Use matching host and
+guest builds (runtime ABI 33.0). Rebuild older components with this SDK.
+
+In the example above, implement `Addon::register` to opt in to a static
+effect. The callback receives a normal WIT hook invocation. Its signature is
+`fn(wit::HookInvocation) -> Result<wit::HookOutput, wit::AddonError>`.
+The capability must be declared by the addon.
+
+```rust,ignore
+fn register(bindings: &mut sdk::Bindings) {
+    use sdk::wit::{RegisteredSyntaxHandlerTarget::ClassSuffix, SyntaxKind};
+    let change = sdk::syntax_handler("change", SyntaxKind::Effect, ClassSuffix(".EffChange".into()));
+    bindings.bind(change, check_change);
+    bindings.provider("change", "Skript", None);
+}
+```
+
+For expressions use `SyntaxKind::Expression` with `CAPABILITY_EXPRESSION_PARSER`.
+Declare each key once. A repeated key loses all its callbacks. The host checks
+the captured provider and optional exact version, kind, targets and pattern
+constraints. Targets are alternatives. A class suffix must identify at most
+one definition but may select several registrations of that definition.
+Use the full guest bindings for dynamic syntax and aggregate subscriptions.
+
+Each key is independent by default. Use `bindings.together(&["change", "random"])`
+to enable both or neither. Groups may overlap. Use `bindings.require("change")`
+to reject the entire addon if that key is absent after group resolution.
+The initialization profile lists only active bindings. The host publishes
+subscriptions only after successful initialization. Inspect the host's
+`registration_report` for selected IDs and exclusion reasons.

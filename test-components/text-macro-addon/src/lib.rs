@@ -92,6 +92,7 @@ impl addon::Guest for TextMacroAddon {
                 macro_subscription(FIRST_SUBSCRIPTION, -10),
                 macro_subscription(SECOND_SUBSCRIPTION, 10),
             ],
+            binding_plan: None,
             registered_syntax_handlers: Vec::new(),
             catalog_annotations: Vec::new(),
             state_namespaces: vec![StateNamespaceDeclaration {

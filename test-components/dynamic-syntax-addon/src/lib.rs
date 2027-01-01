@@ -112,6 +112,7 @@ impl addon::Guest for DynamicSyntaxAddon {
                     selector: empty_selector(),
                 },
             ],
+            binding_plan: None,
             registered_syntax_handlers: vec![RegisteredSyntaxHandler {
                 handler_id: SCOPED_EFFECT_HANDLER_ID.to_owned(),
                 kind: SyntaxKind::Effect,

@@ -250,6 +250,7 @@ impl addon::Guest for ExpressionDataAddon {
             },
             capabilities: manifest_capabilities(),
             subscriptions: manifest_subscriptions(),
+            binding_plan: None,
             registered_syntax_handlers: Vec::new(),
             catalog_annotations: Vec::new(),
             state_namespaces: manifest_state_namespaces(),

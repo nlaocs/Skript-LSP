@@ -57,7 +57,7 @@ parser-wasm = { path = "../parser-wasm" }
 
 ## WIT contract
 
-WIT packageは`nlaocs:skript-parser-addon@0.50.0`です。`parser-addon` worldはhost serviceを
+WIT packageは`nlaocs:skript-parser-addon@0.51.0`です。`parser-addon` worldはhost serviceを
 importし、guest実装をexportします。ここでいうWIT package versionはRust crateやcomponentの
 versionとは別です。workspaceの両crateは現在`0.1.0`で、CoreLibraryの`component-version`には
 crateの`CARGO_PKG_VERSION`が使われます。
@@ -106,7 +106,7 @@ host側の型関係queryの追加で0.19.0、Skript互換のJava共通型query�
 Expression dataと編集可能なsemantic envelopeの追加で0.28.0へ、providerが指定するExpression leaf timing、
 完全なactive Type metadata、parser-class targetの追加で0.29.0へ、構造化されたType parserの
 unresolved結果追加で0.30.0へ、runtime Type parser登録metadataの追加で0.31.0へ、
-host側で索引化するruntime Type pattern照合の追加で0.32.0へ、read-onlyな構造化Section scope stackの
+host側で索引化するruntime Type pattern照合の追加で0.33.0へ、read-onlyな構造化Section scope stackの
 追加で0.33.0へ、hygiene付きAST macroの追加で0.34.0へ、型付きdefault provider、capture状態、
 implicit summary、索引化ClassInfo検索の追加で0.35.0へ、型付きDefaultExpression descriptorの
 追加で0.36.0へ、SSG runtime snapshot capabilityの追加で0.37.0へ、host側の
@@ -115,7 +115,7 @@ implicit summary、索引化ClassInfo検索の追加で0.35.0へ、型付きDefa
 nativeの省略根拠とopt-inのincremental subscription manifest追加で0.41.0へ、
 header-local Structure handler契約の追加で0.42.0へ、invocation単位のimmutable Tree access追加で
 0.43.0へ変わりました。source preparationで0.48.0、semantic-transfer exportで0.49.0へ変わりました。
-利用できないマクロ依存関係の表現で 0.50.0 になりました。manifest の現在の `abi` 値は 32.0 で、
+利用できないマクロ依存関係の表現で 0.50.0 に、静的な登録計画の追加で 0.51.0 になりました。manifest の現在の `abi` 値は 33.0 で、
 runtime handshakeとして`major.minor`の完全一致が必要です。
 
 各parse contextは、外側から内側へ並ぶread-onlyなSection stackを公開します。frameではcatalog addonと
@@ -132,7 +132,7 @@ Function情報は不正なhook出力として拒否し、providerのstateをroll
 このWIT/ABI変更ではCoreLibraryと外部componentの再ビルドが必要です。
 WIT 0.40.0で作ったcomponentは、manifestを読む前のinstantiate時に未解決の
 `@0.40.0` host importとして拒否されます。現行WITを使いmanifestだけがABI 22.0の
-componentは、必要なABI 32.0を示すhandshake診断で拒否されます。
+componentは、必要なABI 33.0を示すhandshake診断で拒否されます。
 現行WITとSDKを使って再ビルドしてください。manifestのversion変更だけでは移行できません。
 
 ### WIT 0.41: 省略の根拠と明示的な再利用契約

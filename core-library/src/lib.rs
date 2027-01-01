@@ -336,6 +336,7 @@ impl addon::Guest for CoreLibrary {
                 },
                 default_expression::subscription(),
             ],
+            binding_plan: None,
             registered_syntax_handlers: {
                 let mut handlers = expressions::handlers();
                 handlers.extend(conditions::handlers());
