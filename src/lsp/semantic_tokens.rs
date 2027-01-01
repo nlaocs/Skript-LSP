@@ -278,6 +278,7 @@ impl Document {
             lines.range(source, *range)?;
         }
         let mut pieces = Vec::new();
+        let mut expression_leaves = HashSet::new();
         for id in depths.keys() {
             let node = nodes[id];
             if invalid_geometry.contains(id) {
@@ -356,7 +357,22 @@ impl Document {
             child_ranges.retain(|range| !range.is_empty());
             if role == Role::Expression {
                 if let Some(ranges) = semantic_capture_ranges(node) {
-                    for range in ranges {
+                    for (index, range) in ranges {
+                        // A parser may resolve the entire semantic slot as a
+                        // literal. Retain the leaf's ownership and diagnostics,
+                        // but display it with the declared role of that slot.
+                        let name = format!("{index}:host.expression");
+                        if let Some(CaptureValue::Node(child)) = node
+                            .captures
+                            .iter()
+                            .find(|capture| capture.name == name)
+                            .map(|capture| &capture.value)
+                            && node.children.contains(child)
+                            && nodes[child].children.is_empty()
+                            && origins(&nodes[child].span)?.as_slice() == [range]
+                        {
+                            expression_leaves.insert(*child);
+                        }
                         for fragment in subtract(range, &child_ranges) {
                             for fragment in subtract(fragment, &blocked) {
                                 push_piece(source, fragment, role, *id, &mut pieces);
@@ -446,7 +462,11 @@ impl Document {
             // Normal parent/child overlap was already removed by captures.
             // Conflicting source ownership is uncertain, independent of arena order.
             if end == index + 1 {
-                tokens.push((lines.range(source, pieces[index].0)?, pieces[index].1));
+                let (range, mut role, owner) = pieces[index];
+                if role == Role::Literal && expression_leaves.contains(&owner) {
+                    role = Role::Expression;
+                }
+                tokens.push((lines.range(source, range)?, role));
             }
             index = end;
         }
@@ -532,7 +552,7 @@ fn push_piece(
     }
 }
 
-fn semantic_capture_ranges(node: &AstNode) -> Option<Vec<TextRange>> {
+fn semantic_capture_ranges(node: &AstNode) -> Option<Vec<(u64, TextRange)>> {
     if !complete_capture_geometry(node) {
         return None;
     }
@@ -551,7 +571,7 @@ fn semantic_capture_ranges(node: &AstNode) -> Option<Vec<TextRange>> {
         if span.origins.len() != 1 || span.origins[0].kind != OriginKind::Exact {
             return None;
         }
-        ranges.extend(origins(span).ok()?);
+        ranges.push((index, *origins(span).ok()?.first()?));
     }
     Some(ranges)
 }
@@ -1736,6 +1756,10 @@ mod tests {
     }
 
     fn role_capture_fixture(source: &str) -> AstNode {
+        role_capture_with_child(source, None)
+    }
+
+    fn role_capture_with_child(source: &str, slot: Option<u64>) -> AstNode {
         let mut parent = node(
             1,
             SyntaxKind::Expression,
@@ -1745,10 +1769,18 @@ mod tests {
             source.len(),
         );
         let start = source.find('-').unwrap() + 1;
-        parent.captures.push(Capture {
-            name: "0:fixture.semantic".into(),
-            value: CaptureValue::Text(source[start..].into()),
-        });
+        if let Some(index) = slot {
+            parent.children.push(2);
+            parent.captures.push(Capture {
+                name: format!("{index}:host.expression"),
+                value: CaptureValue::Node(2),
+            });
+        } else {
+            parent.captures.push(Capture {
+                name: "0:fixture.semantic".into(),
+                value: CaptureValue::Text(source[start..].into()),
+            });
+        }
         let mapped = skript_parser::MappedSource::identity(source);
         source_geometry::retain_pattern_captures(
             &mut parent,
@@ -1776,6 +1808,32 @@ mod tests {
                 json: r#"{"captures":[{"captureIndex":0,"role":"expression"}]}"#.into(),
             });
         parent
+    }
+
+    #[test]
+    fn only_a_whole_routed_leaf_in_the_declared_slot_takes_its_role() {
+        let source = "event-value";
+        for (slot, start, expected) in [
+            (0, 6, "skriptExpression"),
+            (1, 6, "skriptLiteral"),
+            (0, 8, "skriptLiteral"),
+        ] {
+            let parent = role_capture_with_child(source, Some(slot));
+            let leaf = node(2, SyntaxKind::Type, "literal", source, start, source.len());
+            let got = decoded(
+                &document(source, vec![1], vec![parent, leaf], vec![]),
+                &all(),
+            );
+            assert_eq!(
+                got.last(),
+                Some(&(
+                    0,
+                    start as u32,
+                    (source.len() - start) as u32,
+                    expected.into()
+                ))
+            );
+        }
     }
 
     #[test]
