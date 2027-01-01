@@ -1655,6 +1655,7 @@ dependencies = [
 name = "ssg"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "serde_path_to_error",

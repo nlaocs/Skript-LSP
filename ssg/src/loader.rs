@@ -380,7 +380,7 @@ pub(crate) fn load_impl(
         comparators: parse(&serialized, "Comparators.json")?,
         conditions: parse(&serialized, "Conditions.json")?,
         converters: match &observed {
-            Some(table) => table.validate()?,
+            Some(table) => table.validate(manifest.capabilities.syntax_kinds.converters)?,
             None => parse(&serialized, "Converters.json")?,
         },
         differences: parse(&serialized, "Differences.json")?,

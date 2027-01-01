@@ -1261,7 +1261,7 @@ fn validate_sha(path: &str, value: &str) -> Result<(), SnapshotError> {
     }
 }
 
-fn require_empty_when_unsupported<T>(
+pub(crate) fn require_empty_when_unsupported<T>(
     path: &str,
     supported: bool,
     values: &[T],

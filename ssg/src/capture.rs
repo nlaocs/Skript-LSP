@@ -87,7 +87,7 @@ fn require(condition: bool, field: &str) -> Result<(), SnapshotError> {
 }
 
 impl DirectTable {
-    pub(crate) fn validate(&self) -> Result<Vec<raw::Converter>, SnapshotError> {
+    pub(crate) fn validate(&self, supported: bool) -> Result<Vec<raw::Converter>, SnapshotError> {
         let file = "Converters.json";
         require(
             self.scope == "direct"
@@ -112,6 +112,8 @@ impl DirectTable {
             )?;
             return Ok(Vec::new());
         };
+        // A partial read still proves that converter registrations were present.
+        crate::validate::require_empty_when_unsupported(file, supported, rows)?;
         let partial = !self.missing.is_empty() || rows.iter().any(|r| r.flags.is_none());
         require(
             if partial {
@@ -284,6 +286,37 @@ impl Monitoring {
     }
 }
 
+// Java FileChannel uses POSIX record locks on Linux. File::lock_shared
+// uses flock there, which does not conflict with those locks. An open file
+// description lock protects each reader even if another reader in the same
+// process closes its own descriptor for this file.
+#[cfg(target_os = "linux")]
+fn lock_selection(file: &fs::File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    // SAFETY: flock contains only integers. A zero start and length cover
+    // the entire file, including future growth. OFD requests require pid 0.
+    let mut range: libc::flock = unsafe { std::mem::zeroed() };
+    range.l_type = libc::F_RDLCK as _;
+    range.l_whence = libc::SEEK_SET as _;
+    loop {
+        // SAFETY: file stays open and the kernel reads a valid flock for
+        // the duration of the blocking call. It does not retain the pointer.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLKW, &range) } != -1 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn lock_selection(file: &fs::File) -> std::io::Result<()> {
+    file.lock_shared()
+}
+
 /// Opens a selected generation. Does not fall back to the default directory
 /// loader on a missing, damaged or incompatible capture.
 pub fn load_capture(root: impl AsRef<Path>) -> Result<Snapshot, SnapshotError> {
@@ -293,8 +326,7 @@ pub fn load_capture(root: impl AsRef<Path>) -> Result<Snapshot, SnapshotError> {
         path: path.clone(),
         source,
     })?;
-    lock.lock_shared()
-        .map_err(|source| SnapshotError::Io { path, source })?;
+    lock_selection(&lock).map_err(|source| SnapshotError::Io { path, source })?;
     let pointer = loader::read_file(root, "CURRENT")?;
     let (id, digest) = pointer
         .split_once(' ')
@@ -319,4 +351,35 @@ pub fn load_capture(root: impl AsRef<Path>) -> Result<Snapshot, SnapshotError> {
     )?;
     let failed = fs::read_to_string(root.join("FAILED")).is_ok_and(|failed| failed == pointer);
     loader::load_impl(&dir, true, Some((digest, failed)))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::lock_selection;
+    use std::os::fd::AsRawFd;
+
+    #[test]
+    fn each_reader_blocks_posix_writers_until_its_own_close() {
+        let marker = tempfile::NamedTempFile::new().unwrap();
+        let writer_blocked = || {
+            // SAFETY: all fields are integers. Query a write lock on the
+            // entire file, as requested by the publishing FileChannel.
+            let mut query: libc::flock = unsafe { std::mem::zeroed() };
+            query.l_type = libc::F_WRLCK as _;
+            query.l_whence = libc::SEEK_SET as _;
+            // SAFETY: the open descriptor and writable flock outlive F_GETLK.
+            let result = unsafe { libc::fcntl(marker.as_raw_fd(), libc::F_GETLK, &mut query) };
+            assert_eq!(result, 0);
+            i32::from(query.l_type) == libc::F_RDLCK
+        };
+        let first = marker.reopen().unwrap();
+        let second = marker.reopen().unwrap();
+        lock_selection(&first).unwrap();
+        lock_selection(&second).unwrap();
+        assert!(writer_blocked());
+        drop(first);
+        assert!(writer_blocked());
+        drop(second);
+        assert!(!writer_blocked());
+    }
 }

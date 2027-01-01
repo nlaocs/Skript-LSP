@@ -12,5 +12,8 @@ syntax-pattern-parser = { path = "../syntax-pattern-parser" }
 syntaxes = { path = "../syntaxes" }
 thiserror = "2.0.17"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = "3.23.0"

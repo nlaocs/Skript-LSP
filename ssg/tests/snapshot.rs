@@ -32,13 +32,13 @@ fn current_parser_copy() -> tempfile::TempDir {
 }
 
 fn selected_capture(rows: serde_json::Value) -> tempfile::TempDir {
-    capture_with_rules(rows, "complete", |_| {})
+    capture_with_edits(rows, "complete", |_, _| {})
 }
 
-fn capture_with_rules(
+fn capture_with_edits(
     mut rows: serde_json::Value,
     coverage: &str,
-    edit: impl FnOnce(&mut serde_json::Value),
+    edit: impl FnOnce(&mut serde_json::Value, &mut serde_json::Value),
 ) -> tempfile::TempDir {
     use serde_json::{Value, json};
     let root = tempfile::tempdir().unwrap();
@@ -55,7 +55,12 @@ fn capture_with_rules(
     let read =
         |file| -> Value { serde_json::from_slice(&fs::read(dir.join(file)).unwrap()).unwrap() };
     let mut plurals = read("PluralRules.json");
-    edit(&mut plurals["rules"]);
+    let mut base = read("Manifest.json");
+    edit(
+        &mut plurals["rules"],
+        &mut base["capabilities"]["syntaxKinds"],
+    );
+    fs::write(dir.join("Manifest.json"), base.to_string()).unwrap();
     fs::write(dir.join("PluralRules.json"), plurals.to_string()).unwrap();
     refresh_manifest(&dir);
     let first = &plurals["rules"][0];
@@ -81,7 +86,7 @@ fn capture_with_rules(
 fn whole_word_registration_is_distinct_from_an_identically_spelled_suffix() {
     use serde_json::json;
     let empty = json!({"state":"complete","rows":[],"missing":[]});
-    let root = capture_with_rules(empty, "partial", |rules| {
+    let root = capture_with_edits(empty, "partial", |rules, _| {
         for row in &mut rules.as_array_mut().unwrap()[1..] {
             row["origin"] = json!("unknown");
             row["addon"] = json!({"name":"unknown","version":"unknown"});
@@ -134,6 +139,13 @@ fn gaps_retain_observations_without_claiming_dispatch_order() {
     let observed = &partial.evidence().unwrap().converters;
     assert_eq!(observed.rows.as_ref().unwrap()[0].flags, Some(0));
     assert_eq!(observed.missing, vec![0]);
+    let unsupported = capture_with_edits(table.clone(), "complete", |_, kinds| {
+        kinds["converters"] = json!(false);
+    });
+    let error = ssg::load_capture(unsupported.path()).err().unwrap();
+    assert!(
+        matches!(error, SnapshotError::Validation { ref path, .. } if path == "Converters.json")
+    );
     table["missing"] = json!([1]);
     assert!(ssg::load_capture(selected_capture(table).path()).is_err());
     fs::copy(root.path().join("CURRENT"), root.path().join("FAILED")).unwrap();
