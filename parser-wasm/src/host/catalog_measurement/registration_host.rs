@@ -364,6 +364,36 @@ fn switching_catalogs_replaces_callbacks_and_exclusions_together() {
     };
     let mut live = build(Complete);
     exercise(&mut live, &KEYS, 1);
+    // A hand-written manifest must not use a second, contradictory selector
+    // on the subscription, or advertise the same handler twice.
+    let manifest = &live
+        .components
+        .iter()
+        .find(|entry| entry.manifest.component_id == ADDON)
+        .unwrap()
+        .manifest;
+    let validate = |mut draft| {
+        registration::prepare(
+            &mut draft,
+            live.config.syntax_catalog.as_deref(),
+            &live.capabilities,
+        )
+    };
+    let mut draft = manifest.clone();
+    draft.registered_syntax_handlers[0].pattern_indices = vec![0];
+    assert_eq!(validate(draft.clone()).unwrap().active.len(), 3);
+    draft.subscriptions[0].selector.pattern_index = Some(1);
+    assert!(
+        matches!(validate(draft), Err(HostError::InvalidManifest { message }) if message.contains("dedicated subscription"))
+    );
+    let mut duplicate = manifest.clone();
+    duplicate
+        .registered_syntax_handlers
+        .push(manifest.registered_syntax_handlers[0].clone());
+    assert!(matches!(
+        validate(duplicate),
+        Err(HostError::InvalidManifest { .. })
+    ));
     let baseline = live.components();
     assert!(
         matches!(reject(&mut live, "change.wasm"), HostError::DuplicateComponent { component_id } if component_id == ADDON)

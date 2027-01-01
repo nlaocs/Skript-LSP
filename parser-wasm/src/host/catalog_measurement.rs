@@ -5,13 +5,13 @@
 use super::*;
 use crate::bindings::nlaocs::skript_parser_addon::types::HookInvocation;
 use std::time::Instant;
-mod trace;
-mod lifecycle;
-mod type_requirements;
 mod boundary;
-mod effect_fuel;
 mod change_control;
+mod effect_fuel;
+mod lifecycle;
 mod registration_host;
+mod trace;
+mod type_requirements;
 
 pub(super) fn record_fuel_fault(error:&wasmtime::Error) { effect_fuel::record_fault(error); }
 

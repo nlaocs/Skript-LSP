@@ -1,8 +1,7 @@
 use crate::nlaocs::skript_parser_addon::types::{
     Diagnostic, DiagnosticSeverity, DynamicMultiplicity, EffectPayload,
     ExpressionPossibleReturnTypesState, HookDecision, HookOutput, HookPayload, MappedSpan,
-    ParseSummary, ParsedCapture, RegisteredSyntaxHandlerTarget, Rejection,
-    SyntaxKind,
+    ParseSummary, ParsedCapture, RegisteredSyntaxHandlerTarget, Rejection, SyntaxKind,
 };
 use crate::{
     catalog::{self, ChangeContract},

@@ -39,12 +39,12 @@ use dispatch_original::DispatchOriginal;
 mod native_expression_inputs;
 mod registration;
 pub use registration::RegistrationReport;
-#[cfg(test)]
-mod registration_matrix;
+mod hook_calls;
 #[cfg(test)]
 mod owner_capture;
+#[cfg(test)]
+mod registration_matrix;
 mod type_expected;
-mod hook_calls;
 use hook_calls::HookCallLog;
 mod incremental;
 #[cfg(test)]
@@ -9361,7 +9361,10 @@ fn registered_handler_target_matches(
             id == definition_id
                 && binding.is_some_and(|binding| {
                     binding.definition_ids.iter().any(|id| id == definition_id)
-                        && binding.registration_ids.iter().any(|id| id == registration_id)
+                        && binding
+                            .registration_ids
+                            .iter()
+                            .any(|id| id == registration_id)
                 })
         }
         RegisteredSyntaxHandlerTarget::Registration(id) => {
@@ -18413,7 +18416,11 @@ mod tests {
         let manifest=ComponentManifest {
             component_id:"test.dynamic-order-v2".into(),component_version:"1".into(),abi:AbiVersion {major:crate::ABI_VERSION.major,minor:crate::ABI_VERSION.minor},
             capabilities:vec![CapabilityRequirement {id:CAPABILITY_DYNAMIC_SYNTAX.into(),minimum_version:2,required:true}],
-            subscriptions:vec![],binding_plan: None, registered_syntax_handlers:vec![],catalog_annotations:vec![],state_namespaces:vec![],
+            subscriptions: vec![],
+            binding_plan: None,
+            registered_syntax_handlers: vec![],
+            catalog_annotations: vec![],
+            state_namespaces: vec![],
             incremental_body_handler_subscriptions:vec![],incremental_body_subscriptions:vec![],
             incremental_header_handlers:vec![],incremental_local_subscriptions:vec![],
         };
