@@ -9,11 +9,7 @@
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
-wit_bindgen::generate!({
-    path: "../../parser-wasm/wit",
-    world: "parser-addon",
-    generate_unused_types: true,
-});
+use skript_addon_sdk::bindings::{exports, nlaocs};
 
 use exports::nlaocs::skript_parser_addon::{addon, ast_macro, hooks, semantic_transfer, text_macro, tree_macro};
 use nlaocs::skript_parser_addon::{
@@ -31,7 +27,7 @@ use nlaocs::skript_parser_addon::{
         TypeParserUnresolved,
     },
 };
-use parser_wasm::{
+use skript_addon_sdk::{
     ABI_VERSION, AbiVersion as ParserAbiVersion, CAPABILITY_EXPRESSION_PARSER,
     CAPABILITY_SEMANTIC_TRANSFER, CAPABILITY_STATE_STORE, CAPABILITY_STRUCTURE_PARSER, Capability as ParserCapability,
     CapabilityRequirement as ParserCapabilityRequirement, validate_compatibility,
@@ -605,4 +601,4 @@ fn addon_error(message: impl Into<String>) -> AddonError {
 }
 
 #[cfg(target_arch = "wasm32")]
-export!(TypeParserAddon);
+skript_addon_sdk::export!(TypeParserAddon);

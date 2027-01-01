@@ -146,7 +146,7 @@ fn unresolved_version(context: InvocationContext, payload: StructurePayload) -> 
         payload
             .candidate
             .metadata
-            .retain(|entry| entry.key != parser_wasm::DOCUMENT_SYMBOL_METADATA);
+            .retain(|entry| entry.key != skript_addon_sdk::DOCUMENT_SYMBOL_METADATA);
         super::append_metadata(payload, "semantic-state", "unresolved");
     }
     output.effects.diagnostics.push(super::structure_warning(

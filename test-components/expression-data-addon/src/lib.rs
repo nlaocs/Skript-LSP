@@ -11,11 +11,7 @@ mod body_lifecycle;
 #[cfg(feature = "body-lifecycle")]
 use body_lifecycle::BodyLifecycleAddon;
 
-wit_bindgen::generate!({
-    path: "../../parser-wasm/wit",
-    world: "parser-addon",
-    generate_unused_types: true,
-});
+use skript_addon_sdk::bindings::{exports, nlaocs};
 
 use exports::nlaocs::skript_parser_addon::{addon, ast_macro, hooks, text_macro, tree_macro};
 #[cfg(not(feature = "addon-b"))]
@@ -36,13 +32,13 @@ use nlaocs::skript_parser_addon::types::{
 use nlaocs::skript_parser_addon::types::{
     StateEncoding, StateNamespaceDeclaration, StateNamespaceVisibility, StateScope, StateValue,
 };
-use parser_wasm::{
+use skript_addon_sdk::{
     ABI_VERSION, AbiVersion as ParserAbiVersion, CAPABILITY_EXPRESSION_PARSER, CAPABILITY_HOOKS,
     Capability as ParserCapability, CapabilityRequirement as ParserCapabilityRequirement,
     validate_compatibility,
 };
 #[cfg(not(feature = "addon-b"))]
-use parser_wasm::{CAPABILITY_ADDITIONAL_PARSE, CAPABILITY_STATE_STORE};
+use skript_addon_sdk::{CAPABILITY_ADDITIONAL_PARSE, CAPABILITY_STATE_STORE};
 
 #[cfg(feature = "addon-b")]
 const COMPONENT_ID: &str = "test.expression-data-b";
@@ -130,7 +126,7 @@ fn parser_subscription() -> HookSubscription {
         phase: HookPhase::Parser,
         priority: 0,
         mode: HookMode::Override,
-        capability_id: parser_wasm::CAPABILITY_ADDITIONAL_PARSE.to_owned(),
+        capability_id: skript_addon_sdk::CAPABILITY_ADDITIONAL_PARSE.to_owned(),
         selector: empty_selector(),
     }
 }
@@ -591,9 +587,9 @@ impl ast_macro::Guest for ExpressionDataAddon {
 }
 
 #[cfg(all(target_arch = "wasm32", not(any(feature = "body-lifecycle", feature = "semantic-state"))))]
-export!(ExpressionDataAddon);
+skript_addon_sdk::export!(ExpressionDataAddon);
 #[cfg(all(target_arch = "wasm32", feature = "body-lifecycle"))]
-export!(BodyLifecycleAddon);
+skript_addon_sdk::export!(BodyLifecycleAddon);
 
 #[cfg(all(target_arch = "wasm32", feature = "semantic-state"))]
-export!(SemanticStateAddon);
+skript_addon_sdk::export!(SemanticStateAddon);

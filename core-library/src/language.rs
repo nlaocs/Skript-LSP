@@ -26,7 +26,7 @@ pub(crate) fn optional_value(key: &str) -> Option<String> {
 }
 
 pub(crate) fn strip_indefinite_article(value: &str) -> &str {
-    parser_wasm::type_language::strip_indefinite_article(value, optional_value)
+    skript_addon_sdk::type_language::strip_indefinite_article(value, optional_value)
 }
 
 pub(crate) fn is_indefinite_article(value: &str) -> bool {
@@ -72,7 +72,7 @@ mod tests {
             ("界widget", "界widget"),
         ] {
             assert_eq!(
-                parser_wasm::type_language::strip_indefinite_article(input, |key| {
+                skript_addon_sdk::type_language::strip_indefinite_article(input, |key| {
                     values.get(key).map(|v| (*v).to_owned())
                 }),
                 expected,

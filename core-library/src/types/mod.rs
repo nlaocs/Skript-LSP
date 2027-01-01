@@ -72,7 +72,7 @@ pub(crate) fn handlers() -> Vec<RegisteredSyntaxHandler> {
             marks: Vec::new(),
             capture_parsers: Vec::new(),
             context_requirements: if parser.all_type_options {
-                vec![parser_wasm::REGISTERED_CONTEXT_ALL_TYPE_OPTIONS.to_owned()]
+                vec![skript_addon_sdk::REGISTERED_CONTEXT_ALL_TYPE_OPTIONS.to_owned()]
             } else {
                 Vec::new()
             },

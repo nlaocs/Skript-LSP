@@ -8,6 +8,7 @@ default = ["host"]
 host = ["dep:directories", "dep:fancy-regex", "dep:redb", "dep:serde", "dep:serde_json", "dep:sha2", "dep:skript-parser", "dep:syntaxes", "dep:url", "dep:wasmtime"]
 
 [dependencies]
+skript-addon-sdk = { path = "../skript-addon-sdk", default-features = false }
 directories = { version = "=6.0.0", optional = true }
 fancy-regex = { version = "0.19.0", optional = true }
 redb = { version = "=4.1.0", optional = true }
@@ -27,7 +28,7 @@ ssg = { path = "../ssg" }
 serde_json = "1.0.145"
 tempfile = "3.25.0"
 wasm-encoder = "=0.245.1"
-wit-bindgen = "0.59.0"
+skript-addon-sdk = { path = "../skript-addon-sdk" }
 wit-parser = { version = "=0.253.0", default-features = false, features = ["std"] }
 
 [package.metadata.component]

@@ -208,7 +208,7 @@ hostはcomponent IDを特別に扱います。CoreLibraryがない場合やIDが
 
 ## Source構成
 
-`src/lib.rs`が`../parser-wasm/wit`からguest bindingを生成し、`parser-addon` worldがexport
+`src/lib.rs` は SDK のゲスト用バインディングを使い、`parser-addon` worldがexport
 するすべてのinterfaceを実装します。標準構文の処理はsyntax kind別に`src/expressions`、
 `src/effects`、`src/sections`、`src/structures`へ配置します。候補終端の反復と候補生成の共通処理は
 `src/expression_candidates.rs`に置き、parser primitiveは`src/primitives`、ClassInfoと
@@ -222,8 +222,8 @@ crate typeは2種類あります。
 - `cdylib`: core Wasm moduleを生成します。
 - `rlib`: manifestとhook動作をnative unit testで検証できるようにします。
 
-guest buildでは、`parser-wasm`へ`default-features = false`で依存します。これにより、
-Wasm componentへWasmtimeをcompileせず、ABI定数と互換性検証だけを再利用します。
+ゲストは [skript-addon-sdk](../skript-addon-sdk/) のバインディング、ABI 定数と互換性検査を使います。
+Wasmtime はホスト側で使います。
 
 ## Build pipeline
 

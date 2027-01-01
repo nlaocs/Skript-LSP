@@ -96,7 +96,7 @@ pub(crate) fn parse(input: HookInvocation) -> Result<HookOutput, AddonError> {
 /// Core owns the semantic label/kind; host owns extent and parentage. A more
 /// specific handler may supply a name selection before the common fallback.
 fn outline_symbol(payload: &mut StructurePayload, kind: u8, selection: Option<(usize, usize)>) {
-    let key = parser_wasm::DOCUMENT_SYMBOL_METADATA;
+    let key = skript_addon_sdk::DOCUMENT_SYMBOL_METADATA;
     if payload
         .candidate
         .metadata

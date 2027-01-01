@@ -48,8 +48,7 @@ checksum = "c3d036a3c4ab069c7b410a2ce876bd74808d2d0888a82667669f8e783a898bf1"
 name = "ast-macro-addon"
 version = "0.1.0"
 dependencies = [
- "parser-wasm",
- "wit-bindgen 0.59.0",
+ "skript-addon-sdk",
 ]
 
 [[package]]
@@ -139,8 +138,7 @@ checksum = "d71b6127be86fdcfddb610f7182ac57211d4b18a3e9c82eb2d17662f2227ad6a"
 name = "catalog-data-addon"
 version = "0.1.0"
 dependencies = [
- "parser-wasm",
- "wit-bindgen 0.59.0",
+ "skript-addon-sdk",
 ]
 
 [[package]]
@@ -217,11 +215,10 @@ name = "core-library"
 version = "0.1.0"
 dependencies = [
  "fancy-regex",
- "parser-wasm",
  "serde",
  "serde_json",
  "sha2",
- "wit-bindgen 0.59.0",
+ "skript-addon-sdk",
 ]
 
 [[package]]
@@ -495,16 +492,14 @@ dependencies = [
 name = "dynamic-syntax-addon"
 version = "0.1.0"
 dependencies = [
- "parser-wasm",
- "wit-bindgen 0.59.0",
+ "skript-addon-sdk",
 ]
 
 [[package]]
 name = "effect-addon"
 version = "0.1.0"
 dependencies = [
- "parser-wasm",
- "wit-bindgen 0.59.0",
+ "skript-addon-sdk",
 ]
 
 [[package]]
@@ -560,8 +555,7 @@ checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 name = "expression-data-addon"
 version = "0.1.0"
 dependencies = [
- "parser-wasm",
- "wit-bindgen 0.59.0",
+ "skript-addon-sdk",
 ]
 
 [[package]]
@@ -631,8 +625,7 @@ dependencies = [
 name = "function-addon"
 version = "0.1.0"
 dependencies = [
- "parser-wasm",
- "wit-bindgen 0.59.0",
+ "skript-addon-sdk",
 ]
 
 [[package]]
@@ -990,8 +983,7 @@ dependencies = [
 name = "matching-addon"
 version = "0.1.0"
 dependencies = [
- "parser-wasm",
- "wit-bindgen 0.59.0",
+ "skript-addon-sdk",
 ]
 
 [[package]]
@@ -1102,6 +1094,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "skript-addon-sdk",
  "skript-parser",
  "ssg",
  "syntax-pattern-parser",
@@ -1111,7 +1104,6 @@ dependencies = [
  "url",
  "wasm-encoder 0.245.1",
  "wasmtime",
- "wit-bindgen 0.59.0",
  "wit-parser 0.253.0",
 ]
 
@@ -1557,6 +1549,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d66dc143e6b11c1eddc06d5c423cfc97062865baf299914ab64caa38182078fe"
 
 [[package]]
+name = "skript-addon-sdk"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "wit-bindgen 0.59.0",
+]
+
+[[package]]
 name = "skript-analysis"
 version = "0.1.0"
 dependencies = [
@@ -1796,8 +1796,7 @@ dependencies = [
 name = "text-macro-addon"
 version = "0.1.0"
 dependencies = [
- "parser-wasm",
- "wit-bindgen 0.59.0",
+ "skript-addon-sdk",
 ]
 
 [[package]]
@@ -1875,17 +1874,15 @@ dependencies = [
 name = "tree-macro-addon"
 version = "0.1.0"
 dependencies = [
- "parser-wasm",
  "serde_json",
- "wit-bindgen 0.59.0",
+ "skript-addon-sdk",
 ]
 
 [[package]]
 name = "type-parser-addon"
 version = "0.1.0"
 dependencies = [
- "parser-wasm",
- "wit-bindgen 0.59.0",
+ "skript-addon-sdk",
 ]
 
 [[package]]

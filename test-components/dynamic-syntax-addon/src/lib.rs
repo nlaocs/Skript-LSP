@@ -6,11 +6,7 @@
 //! document prepass behavior, and component unload cleanup through the real WIT ABI.
 #![allow(missing_docs)] // `wit_bindgen` generates the exported guest API.
 
-wit_bindgen::generate!({
-    path: "../../parser-wasm/wit",
-    world: "parser-addon",
-    generate_unused_types: true,
-});
+use skript_addon_sdk::bindings::{exports, nlaocs};
 
 use exports::nlaocs::skript_parser_addon::{addon, ast_macro, hooks, text_macro, tree_macro};
 use nlaocs::skript_parser_addon::{
@@ -26,11 +22,10 @@ use nlaocs::skript_parser_addon::{
         TreeMacroInput, TreeMacroOutput,
     },
 };
-use parser_wasm::{
+use skript_addon_sdk::{
     ABI_VERSION, AbiVersion as ParserAbiVersion, CAPABILITY_DYNAMIC_SYNTAX,
     CAPABILITY_EFFECT_PARSER, CAPABILITY_HOOKS, Capability as ParserCapability,
-    CapabilityRequirement as ParserCapabilityRequirement,
-    CompatibilityError as ParserCompatibilityError, validate_compatibility,
+    CapabilityRequirement as ParserCapabilityRequirement, validate_compatibility,
 };
 
 const COMPONENT_ID: &str = "nlaocs.test.dynamic-syntax";
@@ -310,7 +305,7 @@ fn validate_profile(profile: HostProfile) -> Result<(), CompatibilityError> {
         &requirements,
         &capabilities,
     )
-    .map_err(map_compatibility_error)
+    .map_err(CompatibilityError::from)
 }
 
 fn dynamic_error(
@@ -347,29 +342,5 @@ fn addon_error(kind: AddonErrorKind, message: impl Into<String>) -> AddonError {
     }
 }
 
-fn map_compatibility_error(error: ParserCompatibilityError) -> CompatibilityError {
-    let (kind, subject) = match &error {
-        ParserCompatibilityError::AbiVersionMismatch { .. } => {
-            (CompatibilityErrorKind::AbiVersionMismatch, "abi".to_owned())
-        }
-        ParserCompatibilityError::MissingRequiredCapability { id, .. } => {
-            (CompatibilityErrorKind::MissingCapability, id.clone())
-        }
-        ParserCompatibilityError::CapabilityVersionTooOld { id, .. } => {
-            (CompatibilityErrorKind::CapabilityVersionTooOld, id.clone())
-        }
-        ParserCompatibilityError::BlankCapabilityId
-        | ParserCompatibilityError::DuplicateCapability { .. } => (
-            CompatibilityErrorKind::InvalidManifest,
-            "capabilities".to_owned(),
-        ),
-    };
-    CompatibilityError {
-        kind,
-        subject,
-        message: error.to_string(),
-    }
-}
-
 #[cfg(target_arch = "wasm32")]
-export!(DynamicSyntaxAddon);
+skript_addon_sdk::export!(DynamicSyntaxAddon);

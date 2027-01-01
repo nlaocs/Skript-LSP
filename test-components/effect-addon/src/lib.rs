@@ -3,11 +3,7 @@
 //! Test Component for Effect lifecycle replacement, rejection, and state rollback.
 #![allow(missing_docs)]
 
-wit_bindgen::generate!({
-    path: "../../parser-wasm/wit",
-    world: "parser-addon",
-    generate_unused_types: true,
-});
+use skript_addon_sdk::bindings::{exports, nlaocs};
 
 use exports::nlaocs::skript_parser_addon::{addon, ast_macro, hooks, text_macro, tree_macro};
 use nlaocs::skript_parser_addon::{
@@ -22,7 +18,7 @@ use nlaocs::skript_parser_addon::{
         SyntaxKind, TextMacroInput, TextMacroOutput, TreeMacroInput, TreeMacroOutput,
     },
 };
-use parser_wasm::{
+use skript_addon_sdk::{
     ABI_VERSION, AbiVersion as ParserAbiVersion, CAPABILITY_ADDITIONAL_PARSE,
     CAPABILITY_EFFECT_PARSER, CAPABILITY_STATE_STORE, Capability as ParserCapability,
     CapabilityRequirement as ParserCapabilityRequirement, validate_compatibility,
@@ -414,4 +410,4 @@ fn addon_error(message: impl Into<String>) -> AddonError {
 }
 
 #[cfg(target_arch = "wasm32")]
-export!(EffectAddon);
+skript_addon_sdk::export!(EffectAddon);

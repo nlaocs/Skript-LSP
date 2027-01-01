@@ -285,7 +285,7 @@ it.
 
 ## Source Layout
 
-`src/lib.rs` generates guest bindings from `../parser-wasm/wit` and implements
+`src/lib.rs` uses the SDK guest bindings and implements
 all interfaces exported by the `parser-addon` world. Built-in syntax behavior
 is grouped by syntax kind under `src/expressions`, `src/effects`,
 `src/sections`, and `src/structures`. Candidate-end iteration and common candidate construction live in
@@ -302,9 +302,8 @@ The crate uses two crate types:
 - `cdylib` produces the core Wasm module.
 - `rlib` allows native unit tests for manifest and hook behavior.
 
-Guest builds depend on `parser-wasm` with `default-features = false`. This
-reuses ABI constants and compatibility validation without compiling Wasmtime
-into the component.
+Guest builds use [skript-addon-sdk](../skript-addon-sdk/) for parser bindings,
+ABI constants and compatibility checks. Wasmtime stays in the host.
 
 ## Build Pipeline
 

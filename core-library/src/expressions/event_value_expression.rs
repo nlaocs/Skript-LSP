@@ -4,7 +4,7 @@ use crate::nlaocs::skript_parser_addon::types::{
     DynamicMultiplicity, ExpressionPossibleReturnTypesState, RegisteredExpressionPayload,
     RegisteredSyntaxHandler, RegisteredSyntaxHandlerTarget, SyntaxKind,
 };
-use parser_wasm::REGISTERED_CONTEXT_ALL_TYPE_OPTIONS;
+use skript_addon_sdk::REGISTERED_CONTEXT_ALL_TYPE_OPTIONS;
 
 const HANDLER_ID: &str = "core.expression.event-value";
 const SUPER_CLASS: &str = "ch.njol.skript.expressions.base.EventValueExpression";

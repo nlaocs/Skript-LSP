@@ -37,9 +37,8 @@ Coreのregistered-expression経路は、ExprEntities・ExprSets・SimpleLiteral�
 transaction contractへ型付き省略captureのproviderを追加します。
 [DefaultExpression Addonガイド](../docs/default-expressions.ja.md)を参照してください。
 
-`parser-wasm`は、Rust parser、必須のCoreLibrary、parser addon componentをつなぐ
-WebAssembly Component Model境界の両側を所有します。共通ABI modelと、任意で有効になる
-native Wasmtime hostを含みます。
+`parser-wasm` は Wasmtime で CoreLibrary とアドオンを実行し、
+`skript-addon-sdk` の ABI の型と互換性検査を再公開します。
 
 Skriptの構文patternや`.sk` sourceそのものは解析しません。型付きparser dataの転送、
 hook呼び出し順序、resource limit、採用されたcomponent side effectのtransaction管理を
@@ -54,17 +53,11 @@ defaultの`host` featureは、Wasmtime、永続化、URL処理、LSPで使用す
 parser-wasm = { path = "../parser-wasm" }
 ```
 
-WASM guest crateではdefault featureを無効にします。
-
-```toml
-parser-wasm = { path = "../parser-wasm", default-features = false }
-```
-
-このmodeでは、native hostをlinkせず、ABI version、capability ID、互換性検証を利用できます。
+ゲストには [skript-addon-sdk](../skript-addon-sdk/) を使います。ホストは同じ SDK の WIT からバインディングを生成し、ABI と能力の判定を共有します。
 
 ## WIT contract
 
-WIT packageは`nlaocs:skript-parser-addon@0.49.0`です。`parser-addon` worldはhost serviceを
+WIT packageは`nlaocs:skript-parser-addon@0.50.0`です。`parser-addon` worldはhost serviceを
 importし、guest実装をexportします。ここでいうWIT package versionはRust crateやcomponentの
 versionとは別です。workspaceの両crateは現在`0.1.0`で、CoreLibraryの`component-version`には
 crateの`CARGO_PKG_VERSION`が使われます。
@@ -122,7 +115,7 @@ implicit summary、索引化ClassInfo検索の追加で0.35.0へ、型付きDefa
 nativeの省略根拠とopt-inのincremental subscription manifest追加で0.41.0へ、
 header-local Structure handler契約の追加で0.42.0へ、invocation単位のimmutable Tree access追加で
 0.43.0へ変わりました。source preparationで0.48.0、semantic-transfer exportで0.49.0へ変わりました。
-manifestの現在の`abi`値は31.0で、
+利用できないマクロ依存関係の表現で 0.50.0 になりました。manifest の現在の `abi` 値は 32.0 で、
 runtime handshakeとして`major.minor`の完全一致が必要です。
 
 各parse contextは、外側から内側へ並ぶread-onlyなSection stackを公開します。frameではcatalog addonと
@@ -139,7 +132,7 @@ Function情報は不正なhook出力として拒否し、providerのstateをroll
 このWIT/ABI変更ではCoreLibraryと外部componentの再ビルドが必要です。
 WIT 0.40.0で作ったcomponentは、manifestを読む前のinstantiate時に未解決の
 `@0.40.0` host importとして拒否されます。現行WITを使いmanifestだけがABI 22.0の
-componentは、必要なABI 31.0を示すhandshake診断で拒否されます。
+componentは、必要なABI 32.0を示すhandshake診断で拒否されます。
 現行WITとSDKを使って再ビルドしてください。manifestのversion変更だけでは移行できません。
 
 ### WIT 0.41: 省略の根拠と明示的な再利用契約
@@ -858,7 +851,7 @@ output quota、Text/Tree/AST macro quota、StateStore設定、任意のsyntax Ca
 
 | Path | 役割 |
 | --- | --- |
-| `wit/` | Component Model package、world、record、variant、host import |
+| `../skript-addon-sdk/wit/` | Component Model package、world、record、variant、host import |
 | `src/bindings.rs` | WITから生成されるWasmtime binding |
 | `src/host.rs` | component lifecycle、subscription、dispatch、limit、dynamic syntax bridge |
 | `src/host/document.rs` | atomicな単一document pipeline、cancel、正規AST結果 |
@@ -911,7 +904,7 @@ scope・所有者不明の書込みや、State API の捕捉済みエラーと�
 局所作用は純粋性・型・incremental 再利用の証明ではありません。実際の node 変換、
 祖先と部分木の writer、未接続の採用済み receipt、型の発行者の一意性、native の
 source/revision 検証を維持します。表示用の所有権は型の権限を与えません。
-現在の WIT 0.49 / ABI 31 の StateStore 契約（layoutは0.47 / 29から不変）で host が区別するため、addon の新しい
+現在の WIT 0.50 / ABI 32 の StateStore 契約（layoutは0.47 / 29から不変）で host が区別するため、addon の新しい
 宣言や opt-in は不要です。
 
 採用された Structure Exit は、検証済み metadata を最終候補へ返します。Rust の

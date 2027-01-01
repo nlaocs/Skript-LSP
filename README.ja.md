@@ -39,7 +39,7 @@ cargo build --locked --release --bin skript-lsp
 実行ファイルは`target/release/skript-lsp`（Windowsでは`skript-lsp.exe`）、または設定済みの
 `CARGO_TARGET_DIR`以下へ出力されます。必須のCoreLibraryはcompile時に埋め込まれるため、
 componentを更新したら実行ファイルも再buildします。外部parser addonはhostと同じ契約が必要です。
-現在はWIT `nlaocs:skript-parser-addon@0.49.0`、ABI `31.0`です。
+現在は WIT `nlaocs:skript-parser-addon@0.50.0`、ABI `32.0` です。
 現在のCoreはcatalog-data v6の有界な`class-lineage`も使うため、hostとCoreを一緒にbuildしてください。
 通常の宣言型・保存変換と実行時保証の区別は[保存型推論](docs/declared-storage-inference.md)を参照してください。
 
@@ -94,7 +94,8 @@ LSPは採用済みの解析結果と検証済みmetadataからeditor用の情報
 | [`syntaxes`](syntaxes/README.ja.md) | 正規化したCatalog、登録identity、型関係、converter、alias。 |
 | [`syntax-pattern-parser`](syntax-pattern-parser/README.ja.md) | `(send|message) %string%`のような登録patternを解析。`.sk`ソース用ではありません。 |
 | [`skript-parser`](skript-parser/README.ja.md) | 原文範囲とSourceMap、情報を落とさない字下げtree、再帰照合、Structure entry、関数registry。 |
-| [`parser-wasm`](parser-wasm/README.ja.md) | WIT契約、Wasmtime host、lifecycle hook、StateStore、transaction付きpipeline。 |
+| [`skript-addon-sdk`](skript-addon-sdk/README.md) | WIT 原本、ゲスト用バインディング、初期化、ABI と能力の照合。 |
+| [`parser-wasm`](parser-wasm/README.ja.md) | Wasmtime host、lifecycle hook、StateStore、transaction付きpipeline。 |
 | [`core-library`](core-library/README.ja.md) | 組込の解析意味論を実装する必須WASM component。 |
 | [`skript-repl`](utilities/skript-repl/README.ja.md) | 一行の検証と複数行の文書REPL、version付きJSON出力。 |
 | [`xtask`](xtask/README.ja.md) | CoreLibraryと試験componentのbuild・Component化・検証。 |
@@ -105,7 +106,7 @@ LSPは採用済みの解析結果と検証済みmetadataからeditor用の情報
 
 libraryからは`new_parser_host`を利用できます。runtime metadata付きのCatalog、または情報不足を
 補う明示的なruntime profileが必要で、`HostConfig::default()`だけではparserの設定は完了しません。
-guest componentは`parser-wasm`へ`default-features = false`で依存します。
+ゲストは [`skript-addon-sdk`](skript-addon-sdk/README.md) を既定の機能で利用します。
 
 ## 主な制限
 

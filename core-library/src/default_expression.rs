@@ -28,7 +28,7 @@ pub(crate) fn subscription() -> HookSubscription {
         // ClassInfo default before this generic fallback runs.
         priority: i32::MAX,
         mode: HookMode::Transform,
-        capability_id: parser_wasm::CAPABILITY_DEFAULT_EXPRESSION.to_owned(),
+        capability_id: skript_addon_sdk::CAPABILITY_DEFAULT_EXPRESSION.to_owned(),
         selector: crate::empty_hook_selector(),
     }
 }

@@ -61,7 +61,7 @@ pub(super) fn resolve(
                 super::outline_symbol(&mut payload, 6, None);
                 super::append_metadata(
                     &mut payload,
-                    parser_wasm::STRUCTURE_ENTRY_BODY_MODES_METADATA,
+                    skript_addon_sdk::STRUCTURE_ENTRY_BODY_MODES_METADATA,
                     r#"[{"path":["trigger"],"mode":"trigger"}]"#,
                 );
                 Some(command)

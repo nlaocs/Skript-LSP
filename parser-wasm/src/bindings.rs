@@ -5,6 +5,6 @@
 //! the crate root, `host`, and `state` modules.
 
 wasmtime::component::bindgen!({
-    path: "wit",
+    path: "../skript-addon-sdk/wit",
     world: "parser-addon",
 });

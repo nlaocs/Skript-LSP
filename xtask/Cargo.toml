@@ -10,3 +10,7 @@ sha2 = "0.10.9"
 tempfile = "3.25.0"
 wit-component = "=0.253.0"
 wit-parser = { version = "=0.253.0", default-features = false, features = ["std"] }
+
+[build-dependencies]
+wit-component = "=0.253.0"
+wit-parser = { version = "=0.253.0", default-features = false, features = ["std"] }

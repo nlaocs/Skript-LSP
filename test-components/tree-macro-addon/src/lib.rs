@@ -6,30 +6,26 @@
 //! quotas, diagnostics, StateStore rollback, and guest traps.
 #![allow(missing_docs)] // `wit_bindgen` generates the exported guest API.
 
-wit_bindgen::generate!({
-    path: "../../parser-wasm/wit",
-    world: "parser-addon",
-    generate_unused_types: true,
-});
+use skript_addon_sdk::bindings::{exports, nlaocs};
 
 use exports::nlaocs::skript_parser_addon::{addon, ast_macro, hooks, text_macro, tree_macro};
 use nlaocs::skript_parser_addon::{
     state_store,
     types::{
         AbiVersion, AddonError, AddonErrorKind, AstMacroInput, AstMacroOutput,
-        CapabilityRequirement, CompatibilityError, CompatibilityErrorKind, ComponentManifest,
-        Diagnostic, DiagnosticSeverity, GeneratedRawNode, GeneratedRawNodeKind, GeneratedRawTree,
-        HookDecision, HookEffects, HookInvocation, HookMode, HookOutput, HookPhase, HookSelector,
+        CapabilityRequirement, CompatibilityError, ComponentManifest, Diagnostic,
+        DiagnosticSeverity, GeneratedRawNode, GeneratedRawNodeKind, GeneratedRawTree, HookDecision,
+        HookEffects, HookInvocation, HookMode, HookOutput, HookPhase, HookSelector,
         HookSubscription, HookTarget, HostProfile, IndentKind, RawTriviaKind, Rejection,
         ReplaceNodeEdit, RetainedChildren, RetainedChildrenPlacement, StateEncoding,
         StateNamespaceDeclaration, StateNamespaceVisibility, StateScope, StateValue,
         TextEdit, TextRange, TextMacroInput, TextMacroOutput, TreeEdit, TreeMacroInput, TreeMacroOutput,
     },
 };
-use parser_wasm::{
+use skript_addon_sdk::{
     ABI_VERSION, AbiVersion as ParserAbiVersion, CAPABILITY_STATE_STORE, CAPABILITY_TREE_MACRO,
     Capability as ParserCapability, CapabilityRequirement as ParserCapabilityRequirement,
-    CompatibilityError as ParserCompatibilityError, validate_compatibility,
+    validate_compatibility,
 };
 
 const COMPONENT_ID: &str = "nlaocs.test.tree-macro";
@@ -77,9 +73,21 @@ impl addon::Guest for TreeMacroAddon {
                 minor: ABI_VERSION.minor,
             },
             capabilities: vec![
-                CapabilityRequirement {id:parser_wasm::CAPABILITY_MACRO_DECLARATIONS.into(),minimum_version:1,required:true},
-                CapabilityRequirement {id:parser_wasm::CAPABILITY_MACRO_DEPENDENCIES.into(),minimum_version:1,required:true},
-                CapabilityRequirement {id:parser_wasm::CAPABILITY_PROJECT_STABLE_SEMANTICS.into(),minimum_version:2,required:true},
+                CapabilityRequirement {
+                    id: skript_addon_sdk::CAPABILITY_MACRO_DECLARATIONS.into(),
+                    minimum_version: 1,
+                    required: true,
+                },
+                CapabilityRequirement {
+                    id: skript_addon_sdk::CAPABILITY_MACRO_DEPENDENCIES.into(),
+                    minimum_version: 1,
+                    required: true,
+                },
+                CapabilityRequirement {
+                    id: skript_addon_sdk::CAPABILITY_PROJECT_STABLE_SEMANTICS.into(),
+                    minimum_version: 2,
+                    required: true,
+                },
                 CapabilityRequirement {
                     id: CAPABILITY_TREE_MACRO.to_owned(),
                     minimum_version: 1,
@@ -91,15 +99,26 @@ impl addon::Guest for TreeMacroAddon {
                     required: true,
                 },
             ],
-            subscriptions: vec![HookSubscription {
-                id: SUBSCRIPTION.to_owned(),
-                target: HookTarget::ParseStage,
-                phase: HookPhase::Tree,
-                priority: 0,
-                mode: HookMode::Transform,
-                capability_id: CAPABILITY_TREE_MACRO.to_owned(),
-                selector: empty_selector(),
-            },HookSubscription {id:"tree.declarations".into(),target:HookTarget::ParseStage,phase:HookPhase::Document,priority:0,mode:HookMode::Transform,capability_id:parser_wasm::CAPABILITY_MACRO_DECLARATIONS.into(),selector:empty_selector()}],
+            subscriptions: vec![
+                HookSubscription {
+                    id: SUBSCRIPTION.to_owned(),
+                    target: HookTarget::ParseStage,
+                    phase: HookPhase::Tree,
+                    priority: 0,
+                    mode: HookMode::Transform,
+                    capability_id: CAPABILITY_TREE_MACRO.to_owned(),
+                    selector: empty_selector(),
+                },
+                HookSubscription {
+                    id: "tree.declarations".into(),
+                    target: HookTarget::ParseStage,
+                    phase: HookPhase::Document,
+                    priority: 0,
+                    mode: HookMode::Transform,
+                    capability_id: skript_addon_sdk::CAPABILITY_MACRO_DECLARATIONS.into(),
+                    selector: empty_selector(),
+                },
+            ],
             registered_syntax_handlers: Vec::new(),
             catalog_annotations: Vec::new(),
             state_namespaces: vec![StateNamespaceDeclaration {
@@ -129,7 +148,7 @@ impl addon::Guest for TreeMacroAddon {
             &requirements,
             &capabilities,
         )
-        .map_err(map_compatibility_error)
+        .map_err(CompatibilityError::from)
     }
 }
 
@@ -446,32 +465,8 @@ fn addon_error(kind: AddonErrorKind, message: impl Into<String>) -> AddonError {
     }
 }
 
-fn map_compatibility_error(error: ParserCompatibilityError) -> CompatibilityError {
-    let (kind, subject) = match &error {
-        ParserCompatibilityError::AbiVersionMismatch { .. } => {
-            (CompatibilityErrorKind::AbiVersionMismatch, "abi".to_owned())
-        }
-        ParserCompatibilityError::MissingRequiredCapability { id, .. } => {
-            (CompatibilityErrorKind::MissingCapability, id.clone())
-        }
-        ParserCompatibilityError::CapabilityVersionTooOld { id, .. } => {
-            (CompatibilityErrorKind::CapabilityVersionTooOld, id.clone())
-        }
-        ParserCompatibilityError::BlankCapabilityId
-        | ParserCompatibilityError::DuplicateCapability { .. } => (
-            CompatibilityErrorKind::InvalidManifest,
-            "capabilities".to_owned(),
-        ),
-    };
-    CompatibilityError {
-        kind,
-        subject,
-        message: error.to_string(),
-    }
-}
-
 #[cfg(target_arch = "wasm32")]
-export!(TreeMacroAddon);
+skript_addon_sdk::export!(TreeMacroAddon);
 
 #[cfg(test)]
 mod tests {
@@ -482,7 +477,10 @@ mod tests {
         let manifest = <TreeMacroAddon as addon::Guest>::manifest();
         assert_eq!(manifest.component_id, COMPONENT_ID);
         assert_eq!(manifest.subscriptions.len(), 2);
-        assert_eq!(manifest.subscriptions[1].capability_id,parser_wasm::CAPABILITY_MACRO_DECLARATIONS);
+        assert_eq!(
+            manifest.subscriptions[1].capability_id,
+            skript_addon_sdk::CAPABILITY_MACRO_DECLARATIONS
+        );
         assert!(matches!(manifest.subscriptions[0].phase, HookPhase::Tree));
         assert!(matches!(
             manifest.subscriptions[0].mode,

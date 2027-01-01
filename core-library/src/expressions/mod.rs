@@ -73,7 +73,7 @@ use crate::nlaocs::skript_parser_addon::types::{
     RegisteredSyntaxHandlerTarget, SyntaxKind,
 };
 use crate::runtime;
-use parser_wasm::REGISTERED_CONTEXT_ALL_TYPE_OPTIONS;
+use skript_addon_sdk::REGISTERED_CONTEXT_ALL_TYPE_OPTIONS;
 
 pub(crate) enum SemanticResolution {
     Resolved {

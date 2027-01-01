@@ -9,11 +9,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-wit_bindgen::generate!({
-    path: "../../parser-wasm/wit",
-    world: "parser-addon",
-    generate_unused_types: true,
-});
+use skript_addon_sdk::bindings::{exports, nlaocs};
 
 use exports::nlaocs::skript_parser_addon::{addon, ast_macro, hooks, text_macro, tree_macro};
 use nlaocs::skript_parser_addon::{
@@ -26,7 +22,9 @@ use nlaocs::skript_parser_addon::{
         TextMacroInput, TextMacroOutput, TextRange, TreeMacroInput, TreeMacroOutput,
     },
 };
-use parser_wasm::{ABI_VERSION, CAPABILITY_CATALOG_DATA, CAPABILITY_HOOKS, CAPABILITY_SOURCE_PREPARATION};
+use skript_addon_sdk::{
+    ABI_VERSION, CAPABILITY_CATALOG_DATA, CAPABILITY_HOOKS, CAPABILITY_SOURCE_PREPARATION,
+};
 
 const COMPONENT_ID: &str = "test.catalog-data-addon";
 const SUBSCRIPTION_ID: &str = "catalog-data.integration";
@@ -578,4 +576,4 @@ fn addon_error(message: impl Into<String>) -> AddonError {
 }
 
 #[cfg(target_arch = "wasm32")]
-export!(CatalogDataAddon);
+skript_addon_sdk::export!(CatalogDataAddon);

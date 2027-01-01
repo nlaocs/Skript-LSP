@@ -21,11 +21,7 @@ mod storage;
 mod structures;
 mod types;
 
-wit_bindgen::generate!({
-    path: "../parser-wasm/wit",
-    world: "parser-addon",
-    generate_unused_types: true,
-});
+use skript_addon_sdk::bindings::{exports, nlaocs};
 
 use exports::nlaocs::skript_parser_addon::{addon, ast_macro, hooks, text_macro, tree_macro};
 use nlaocs::skript_parser_addon::types::{
@@ -38,13 +34,13 @@ use nlaocs::skript_parser_addon::types::{
 };
 #[cfg(test)]
 use nlaocs::skript_parser_addon::types::{RuntimePlugin, RuntimeProfile};
-use parser_wasm::{
+use skript_addon_sdk::{
     ABI_VERSION, AbiVersion as ParserAbiVersion, CAPABILITY_CATALOG_DATA,
     CAPABILITY_CONDITION_PARSER, CAPABILITY_DYNAMIC_SYNTAX, CAPABILITY_EFFECT_PARSER,
     CAPABILITY_EXPRESSION_PARSER, CAPABILITY_HOOKS, CAPABILITY_SECTION_PARSER,
     CAPABILITY_STATE_STORE, CAPABILITY_STRUCTURE_PARSER, CAPABILITY_TREE_MACRO,
     Capability as ParserCapability, CapabilityRequirement as ParserCapabilityRequirement,
-    CompatibilityError as ParserCompatibilityError, validate_compatibility,
+    validate_compatibility,
 };
 
 const COMPONENT_ID: &str = "nlaocs.core-library";
@@ -172,60 +168,89 @@ impl addon::Guest for CoreLibrary {
                     minimum_version: 6,
                     required: false,
                 },
-                CapabilityRequirement { id: parser_wasm::CAPABILITY_SOURCE_PREPARATION.into(), minimum_version: 1, required: false },
                 CapabilityRequirement {
-                    id: parser_wasm::CAPABILITY_DEFAULT_EXPRESSION.to_owned(),
+                    id: skript_addon_sdk::CAPABILITY_SOURCE_PREPARATION.into(),
+                    minimum_version: 1,
+                    required: false,
+                },
+                CapabilityRequirement {
+                    id: skript_addon_sdk::CAPABILITY_DEFAULT_EXPRESSION.to_owned(),
                     minimum_version: 1,
                     required: true,
                 },
                 CapabilityRequirement {
-                    id: parser_wasm::CAPABILITY_INCREMENTAL_STRUCTURE_HEADER.to_owned(),
+                    id: skript_addon_sdk::CAPABILITY_INCREMENTAL_STRUCTURE_HEADER.to_owned(),
                     minimum_version: 1,
                     required: false,
                 },
                 CapabilityRequirement {
-                    id: parser_wasm::CAPABILITY_INCREMENTAL_STRUCTURE_BODY.to_owned(),
+                    id: skript_addon_sdk::CAPABILITY_INCREMENTAL_STRUCTURE_BODY.to_owned(),
                     minimum_version: 1,
                     required: false,
                 },
                 CapabilityRequirement {
-                    id: parser_wasm::CAPABILITY_INCREMENTAL_LOCAL_SYNTAX.to_owned(),
+                    id: skript_addon_sdk::CAPABILITY_INCREMENTAL_LOCAL_SYNTAX.to_owned(),
                     minimum_version: 1,
                     required: false,
                 },
                 // Static identifier edits cannot introduce the {@...} option marker;
                 // native function/local binding changes are handled by their shared registries.
                 CapabilityRequirement {
-                    id: parser_wasm::CAPABILITY_STATIC_NAME_RENAME_STABILITY.to_owned(),
+                    id: skript_addon_sdk::CAPABILITY_STATIC_NAME_RENAME_STABILITY.to_owned(),
                     minimum_version: 1,
                     required: false,
                 },
                 CapabilityRequirement {
-                    id: parser_wasm::CAPABILITY_PROJECT_STABLE_SEMANTICS.to_owned(),
+                    id: skript_addon_sdk::CAPABILITY_PROJECT_STABLE_SEMANTICS.to_owned(),
                     minimum_version: 1,
                     required: false,
                 },
                 CapabilityRequirement {
-                    id: parser_wasm::CAPABILITY_COMPLETION_CATALOG_PATTERNS.to_owned(),
+                    id: skript_addon_sdk::CAPABILITY_COMPLETION_CATALOG_PATTERNS.to_owned(),
                     minimum_version: 1,
                     required: false,
                 },
                 CapabilityRequirement {
-                    id: parser_wasm::CAPABILITY_COMPLETION_CANDIDATE_BINDINGS.to_owned(),
+                    id: skript_addon_sdk::CAPABILITY_COMPLETION_CANDIDATE_BINDINGS.to_owned(),
                     minimum_version: 1,
                     required: false,
                 },
                 CapabilityRequirement {
-                    id: parser_wasm::CAPABILITY_COMPLETION_STATIC_LOCAL_SUBSTITUTION.to_owned(),
+                    id: skript_addon_sdk::CAPABILITY_COMPLETION_STATIC_LOCAL_SUBSTITUTION
+                        .to_owned(),
                     minimum_version: 1,
                     required: false,
                 },
-                CapabilityRequirement { id: "parser.semantic-value-facts".into(), minimum_version: 1, required: false },
-                CapabilityRequirement { id: parser_wasm::CAPABILITY_SEMANTIC_ENTRY_SCOPES.into(), minimum_version: 1, required: true },
-                CapabilityRequirement { id: parser_wasm::CAPABILITY_SEMANTIC_ENTRY_FACTS.into(), minimum_version: 1, required: false },
-                CapabilityRequirement { id: parser_wasm::CAPABILITY_SEMANTIC_TRANSFER.into(), minimum_version: 1, required: false },
-                CapabilityRequirement { id: parser_wasm::CAPABILITY_TYPE_GUARDS.into(), minimum_version: 1, required: true },
-                CapabilityRequirement {id:parser_wasm::CAPABILITY_MACRO_DEPENDENCIES.into(),minimum_version:1,required:true},
+                CapabilityRequirement {
+                    id: "parser.semantic-value-facts".into(),
+                    minimum_version: 1,
+                    required: false,
+                },
+                CapabilityRequirement {
+                    id: skript_addon_sdk::CAPABILITY_SEMANTIC_ENTRY_SCOPES.into(),
+                    minimum_version: 1,
+                    required: true,
+                },
+                CapabilityRequirement {
+                    id: skript_addon_sdk::CAPABILITY_SEMANTIC_ENTRY_FACTS.into(),
+                    minimum_version: 1,
+                    required: false,
+                },
+                CapabilityRequirement {
+                    id: skript_addon_sdk::CAPABILITY_SEMANTIC_TRANSFER.into(),
+                    minimum_version: 1,
+                    required: false,
+                },
+                CapabilityRequirement {
+                    id: skript_addon_sdk::CAPABILITY_TYPE_GUARDS.into(),
+                    minimum_version: 1,
+                    required: true,
+                },
+                CapabilityRequirement {
+                    id: skript_addon_sdk::CAPABILITY_MACRO_DEPENDENCIES.into(),
+                    minimum_version: 1,
+                    required: true,
+                },
             ],
             subscriptions: vec![
                 HookSubscription {
@@ -370,7 +395,7 @@ impl addon::Guest for CoreLibrary {
             &requirements,
             &capabilities,
         )
-        .map_err(map_compatibility_error)?;
+        .map_err(CompatibilityError::from)?;
 
         let skript_version = require_skript_version(runtime_profile.skript_version.as_deref())?;
 
@@ -837,32 +862,8 @@ fn addon_error(kind: AddonErrorKind, message: impl Into<String>) -> AddonError {
     }
 }
 
-fn map_compatibility_error(error: ParserCompatibilityError) -> CompatibilityError {
-    let (kind, subject) = match &error {
-        ParserCompatibilityError::AbiVersionMismatch { .. } => {
-            (CompatibilityErrorKind::AbiVersionMismatch, "abi".to_owned())
-        }
-        ParserCompatibilityError::MissingRequiredCapability { id, .. } => {
-            (CompatibilityErrorKind::MissingCapability, id.clone())
-        }
-        ParserCompatibilityError::CapabilityVersionTooOld { id, .. } => {
-            (CompatibilityErrorKind::CapabilityVersionTooOld, id.clone())
-        }
-        ParserCompatibilityError::BlankCapabilityId
-        | ParserCompatibilityError::DuplicateCapability { .. } => (
-            CompatibilityErrorKind::InvalidManifest,
-            "capabilities".to_owned(),
-        ),
-    };
-    CompatibilityError {
-        kind,
-        subject,
-        message: error.to_string(),
-    }
-}
-
 #[cfg(target_arch = "wasm32")]
-export!(CoreLibrary);
+skript_addon_sdk::export!(CoreLibrary);
 
 #[cfg(test)]
 mod tests {
@@ -916,7 +917,7 @@ mod tests {
             cardinality_capture(2, Some(DynamicMultiplicity::Multiple)),
         ];
         payload.metadata.push(metadata(
-            parser_wasm::REGISTERED_METADATA_MULTIPLICITY_SOURCE,
+            skript_addon_sdk::REGISTERED_METADATA_MULTIPLICITY_SOURCE,
             r#"{"version":1,"captureIndex":2,"fullyParsedInput":true}"#,
         ));
         let original = payload.clone();
@@ -952,7 +953,7 @@ mod tests {
                 .parsed_captures
                 .push(cardinality_capture(3, multiplicity));
             payload.metadata.push(metadata(
-                parser_wasm::REGISTERED_METADATA_MULTIPLICITY_SOURCE,
+                skript_addon_sdk::REGISTERED_METADATA_MULTIPLICITY_SOURCE,
                 r#"{"version":1,"captureIndex":3,"fullyParsedInput":true}"#,
             ));
             assert_eq!(
@@ -970,7 +971,7 @@ mod tests {
             .push(cardinality_capture(0, Some(DynamicMultiplicity::Single)));
         assert_eq!(expressions::input_cardinality::multiplicity(&payload), None);
         payload.metadata.push(metadata(
-            parser_wasm::REGISTERED_METADATA_MULTIPLICITY_SOURCE,
+            skript_addon_sdk::REGISTERED_METADATA_MULTIPLICITY_SOURCE,
             r#"{"version":1,"captureIndex":2,"fullyParsedInput":true}"#,
         ));
         assert_eq!(expressions::input_cardinality::multiplicity(&payload), None);
@@ -995,22 +996,65 @@ mod tests {
         assert_eq!(manifest.abi.major, ABI_VERSION.major);
         assert_eq!(manifest.abi.minor, ABI_VERSION.minor);
         assert_eq!(manifest.capabilities.len(), 26);
-        assert!(manifest.capabilities.iter().any(|c|c.id==parser_wasm::CAPABILITY_MACRO_DEPENDENCIES && c.minimum_version==1 && c.required));
-        assert_eq!(manifest.capabilities.iter().map(|c|c.id.as_str()).collect::<std::collections::BTreeSet<_>>().len(),manifest.capabilities.len(),"capability IDs remain unique");
-        assert!(manifest.capabilities.iter().any(|c|c.id==parser_wasm::CAPABILITY_TYPE_GUARDS && c.minimum_version==1 && c.required));
-        assert!(manifest.capabilities.iter().any(|c|c.id==parser_wasm::CAPABILITY_SEMANTIC_TRANSFER&&c.minimum_version==1&&!c.required));
-        assert!(manifest.capabilities.iter().any(|c|c.id==parser_wasm::CAPABILITY_SEMANTIC_ENTRY_FACTS && c.minimum_version==1 && !c.required));
-        assert!(manifest.capabilities.iter().any(|c|c.id=="parser.semantic-value-facts" && c.minimum_version==1 && !c.required));
-        assert!(manifest.capabilities.iter().any(|c|c.id==parser_wasm::CAPABILITY_SEMANTIC_ENTRY_SCOPES && c.minimum_version==1 && c.required));
+        assert!(
+            manifest
+                .capabilities
+                .iter()
+                .any(|c| c.id == skript_addon_sdk::CAPABILITY_MACRO_DEPENDENCIES
+                    && c.minimum_version == 1
+                    && c.required)
+        );
+        assert_eq!(
+            manifest
+                .capabilities
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            manifest.capabilities.len(),
+            "capability IDs remain unique"
+        );
+        assert!(
+            manifest
+                .capabilities
+                .iter()
+                .any(|c| c.id == skript_addon_sdk::CAPABILITY_TYPE_GUARDS
+                    && c.minimum_version == 1
+                    && c.required)
+        );
+        assert!(
+            manifest
+                .capabilities
+                .iter()
+                .any(|c| c.id == skript_addon_sdk::CAPABILITY_SEMANTIC_TRANSFER
+                    && c.minimum_version == 1
+                    && !c.required)
+        );
         assert!(manifest.capabilities.iter().any(|c| c.id
-            == parser_wasm::CAPABILITY_STATIC_NAME_RENAME_STABILITY
+            == skript_addon_sdk::CAPABILITY_SEMANTIC_ENTRY_FACTS
+            && c.minimum_version == 1
+            && !c.required));
+        assert!(
+            manifest
+                .capabilities
+                .iter()
+                .any(|c| c.id == "parser.semantic-value-facts"
+                    && c.minimum_version == 1
+                    && !c.required)
+        );
+        assert!(manifest.capabilities.iter().any(|c| c.id
+            == skript_addon_sdk::CAPABILITY_SEMANTIC_ENTRY_SCOPES
+            && c.minimum_version == 1
+            && c.required));
+        assert!(manifest.capabilities.iter().any(|c| c.id
+            == skript_addon_sdk::CAPABILITY_STATIC_NAME_RENAME_STABILITY
             && c.minimum_version == 1));
         assert!(
             manifest
                 .capabilities
                 .iter()
                 .any(|requirement| requirement.id
-                    == parser_wasm::CAPABILITY_PROJECT_STABLE_SEMANTICS
+                    == skript_addon_sdk::CAPABILITY_PROJECT_STABLE_SEMANTICS
                     && requirement.minimum_version == 1)
         );
         assert!(
@@ -1018,7 +1062,7 @@ mod tests {
                 .capabilities
                 .iter()
                 .any(|requirement| requirement.id
-                    == parser_wasm::CAPABILITY_EPOCH_CANCELLATION_RESTART_SAFE)
+                    == skript_addon_sdk::CAPABILITY_EPOCH_CANCELLATION_RESTART_SAFE)
         );
         assert_eq!(
             manifest.incremental_local_subscriptions,
@@ -1092,11 +1136,14 @@ mod tests {
         assert_eq!(manifest.state_namespaces[2].name, "aliases");
         assert_eq!(
             manifest.capabilities[11].id,
-            parser_wasm::CAPABILITY_DEFAULT_EXPRESSION
+            skript_addon_sdk::CAPABILITY_DEFAULT_EXPRESSION
         );
         assert!(manifest.capabilities[11].required);
-        assert_eq!(manifest.capabilities[10].id,parser_wasm::CAPABILITY_SOURCE_PREPARATION);
-        assert_eq!(manifest.capabilities[10].minimum_version,1);
+        assert_eq!(
+            manifest.capabilities[10].id,
+            skript_addon_sdk::CAPABILITY_SOURCE_PREPARATION
+        );
+        assert_eq!(manifest.capabilities[10].minimum_version, 1);
         assert!(!manifest.capabilities[10].required);
         assert_eq!(
             manifest.subscriptions[9].id,

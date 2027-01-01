@@ -1,19 +1,18 @@
 //! Workspace build orchestration for parser-addon WebAssembly Components.
 //!
 //! Commands compile guest crates, convert core modules to Component Model artifacts,
-//! validate exports, and place generated files in `artifacts/`.
+//! check the parser world, and place generated files in `artifacts/`.
 
 #[path = "../../bundled-core/artifact.rs"]
 mod artifact;
+mod component;
 
 use anyhow::{Context, Result, bail, ensure};
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use wit_component::{ComponentEncoder, DecodedWasm};
 
 const TARGET: &str = "wasm32-unknown-unknown";
 const PROFILE: &str = "core-library";
@@ -139,12 +138,27 @@ const SEMANTIC_STATE_ADDON_B: ComponentSpec = ComponentSpec {
 };
 
 fn main() -> Result<()> {
-    match std::env::args().nth(1).as_deref() {
+    let mut args = std::env::args_os().skip(1);
+    match args.next().as_deref().and_then(|arg| arg.to_str()) {
+        Some("componentize") => {
+            let input = args.next().context("expected input module")?;
+            let output = args.next().context("expected output component")?;
+            ensure!(args.next().is_none(), "unexpected componentize argument");
+            let bytes = component::encode(&fs::read(input)?)?;
+            replace(Path::new(&output), &bytes)
+        }
+        Some("check-component") => {
+            let input = args.next().context("expected component")?;
+            ensure!(args.next().is_none(), "unexpected check-component argument");
+            component::validate(&fs::read(input)?)
+        }
         Some("build-core-library") => build_core_library(),
         Some("build-test-components") => build_test_components(),
         Some("build-tree-macro-addon") => build_components(&[&TREE_MACRO_ADDON]),
         Some(command) => bail!("unknown xtask command {command:?}"),
-        None => bail!("usage: cargo run -p xtask -- <build-core-library|build-test-components|build-tree-macro-addon>"),
+        None => bail!(
+            "usage: cargo run -p xtask -- <build-core-library|build-test-components|build-tree-macro-addon|componentize MODULE OUT|check-component FILE>"
+        ),
     }
 }
 
@@ -176,7 +190,8 @@ fn build_core_library() -> Result<()> {
 }
 
 fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    let dir = path.parent().context("expected an output file path")?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(bytes)?;
     file.persist(path)
         .with_context(|| format!("publishing {}", path.display()))?;
@@ -260,19 +275,7 @@ fn encode_component(target_dir: &Path, spec: &ComponentSpec) -> Result<Vec<u8>> 
             module_path.display()
         )
     })?;
-    let component = ComponentEncoder::default()
-        .module(&module)
-        .with_context(|| {
-            format!(
-                "{} module has invalid component metadata",
-                spec.display_name
-            )
-        })?
-        .validate(true)
-        .encode()
-        .with_context(|| format!("failed to encode {} component", spec.display_name))?;
-    validate_component(&component, spec.display_name)?;
-    Ok(component)
+    component::encode(&module).with_context(|| format!("invalid {} component", spec.display_name))
 }
 
 fn workspace_root() -> Result<PathBuf> {
@@ -282,26 +285,9 @@ fn workspace_root() -> Result<PathBuf> {
         .context("xtask must be located directly under the workspace root")
 }
 
-fn validate_component(component: &[u8], display_name: &str) -> Result<()> {
-    let DecodedWasm::Component(resolve, world_id) =
-        wit_component::decode(component).context("generated artifact is not valid Wasm")?
-    else {
-        bail!("generated {display_name} artifact is not a Component");
-    };
-    let world = &resolve.worlds[world_id];
-    let exports = world
-        .exports
-        .values()
-        .filter_map(|item| match item {
-            wit_parser::WorldItem::Interface { id, .. } => resolve.interfaces[*id].name.as_deref(),
-            _ => None,
-        })
-        .collect::<BTreeSet<_>>();
-    let expected = BTreeSet::from(["addon", "semantic-transfer", "hooks", "text-macro", "tree-macro", "ast-macro"]);
-    if exports != expected {
-        bail!("{display_name} exports {exports:?}, expected {expected:?}");
-    }
-    Ok(())
+#[test]
+fn missing_output_file_name_is_an_error() {
+    assert!(replace(Path::new(""), b"").is_err());
 }
 
 #[test]
@@ -330,7 +316,22 @@ fn receipt_binds_the_component_and_its_build_inputs() -> Result<()> {
     replace(&receipt, b"building\n")?;
     assert!(artifact::verify(root).is_err());
     replace(&receipt, artifact::receipt(&inputs, b"new").as_bytes())?;
-    fs::write(root.join("parser-wasm/wit/new.wit"), "changed")?;
-    assert!(artifact::verify(root).is_err());
+    for name in [
+        "skript-addon-sdk/wit/extra.wit",
+        "skript-addon-sdk/src/guest.rs",
+    ] {
+        let path = root.join(name);
+        fs::write(&path, "added")?;
+        assert!(artifact::verify(root).is_err());
+        let current = artifact::inputs(root)?;
+        replace(&receipt, artifact::receipt(&current, b"new").as_bytes())?;
+        assert_eq!(artifact::verify(root)?, b"new");
+        fs::write(&path, "changed")?;
+        assert!(artifact::verify(root).is_err());
+        fs::remove_file(path)?;
+        assert!(artifact::verify(root).is_err());
+        replace(&receipt, artifact::receipt(&inputs, b"new").as_bytes())?;
+        assert_eq!(artifact::verify(root)?, b"new");
+    }
     Ok(())
 }

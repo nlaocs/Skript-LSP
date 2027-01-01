@@ -5,7 +5,7 @@ use crate::nlaocs::skript_parser_addon::types::{
 };
 use serde::Deserialize;
 
-pub(crate) const SOURCE_KEY: &str = parser_wasm::REGISTERED_METADATA_MULTIPLICITY_SOURCE;
+pub(crate) const SOURCE_KEY: &str = skript_addon_sdk::REGISTERED_METADATA_MULTIPLICITY_SOURCE;
 const HANDLER_ID: &str = "core.expression.input-cardinality";
 
 pub(super) fn register(handlers: &mut Vec<RegisteredSyntaxHandler>) {

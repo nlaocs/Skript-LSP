@@ -3,7 +3,7 @@ use crate::nlaocs::skript_parser_addon::types::{
     CaptureParserBinding, DynamicMultiplicity, MetadataEntry, ParseResultStatus,
     RegisteredExpressionPayload, RegisteredSyntaxHandler,
 };
-use parser_wasm::REGISTERED_CONTEXT_ALL_TYPE_OPTIONS;
+use skript_addon_sdk::REGISTERED_CONTEXT_ALL_TYPE_OPTIONS;
 
 const CLASS_SUFFIX: &str = ".ExprEntity";
 pub(super) const HANDLER_ID: &str = "core.expression.expr-entity";

@@ -31,14 +31,13 @@ Delay definition IDは、commit済みのMinecraft 1.12.2 / Skript 2.6.4 SSG fixt
 
 ## ABI shape
 
-crateは`../../parser-wasm/wit`からguest bindingを直接生成し、`parser-addon` worldで必要な
+SDK のゲスト用バインディングを使い、`parser-addon` worldで必要な
 すべてのexportを実装します。
 
 hookは実装されています。text、tree、AST macro exportは`unsupported-capability`を返します。
 このfixtureはmacro実行ではなくdynamic syntaxを対象にしているためです。
 
-CoreLibraryと同様、`parser-wasm`へ`default-features = false`で依存します。Wasmtimeをlink
-せず、guestから互換性定数を再利用します。
+CoreLibrary と同様に `skript-addon-sdk` の互換性定数を使います。
 
 ## Build
 

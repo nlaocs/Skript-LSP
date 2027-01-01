@@ -2,10 +2,10 @@
 #![allow(missing_docs)]
 //! Test-only grammar: wasm echo/log(value), sum/named(value; value).
 //! IDs bind to the current nine-plugin CLI fixture; no Function is executed.
-wit_bindgen::generate!({ path: "../../parser-wasm/wit", world: "parser-addon", generate_unused_types: true });
 use exports::nlaocs::skript_parser_addon::{addon, ast_macro, hooks, text_macro, tree_macro};
 use nlaocs::skript_parser_addon::{state_store, types::*};
-use parser_wasm::{
+use skript_addon_sdk::bindings::{exports, nlaocs};
+use skript_addon_sdk::{
     ABI_VERSION, CAPABILITY_ADDITIONAL_PARSE, CAPABILITY_EXPRESSION_PARSER, CAPABILITY_STATE_STORE,
 };
 const ID: &str = "test.function-addon";
@@ -78,9 +78,9 @@ impl addon::Guest for FunctionAddon {
         }
     }
     fn initialize(profile: HostProfile) -> Result<(), CompatibilityError> {
-        parser_wasm::validate_compatibility(
+        skript_addon_sdk::validate_compatibility(
             ABI_VERSION,
-            parser_wasm::AbiVersion::new(profile.abi.major, profile.abi.minor),
+            skript_addon_sdk::AbiVersion::new(profile.abi.major, profile.abi.minor),
             &[],
             &[],
         )
@@ -447,4 +447,4 @@ impl ast_macro::Guest for FunctionAddon {
     }
 }
 #[cfg(target_arch = "wasm32")]
-export!(FunctionAddon);
+skript_addon_sdk::export!(FunctionAddon);

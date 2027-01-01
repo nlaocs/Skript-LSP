@@ -1,13 +1,15 @@
 //! Isolated generic State-writer fixtures; no language/addon-specific semantics.
 use crate::exports::nlaocs::skript_parser_addon::{addon, ast_macro, hooks, text_macro, tree_macro};
 use crate::nlaocs::skript_parser_addon::{state_store, types::*};
-use parser_wasm::{ABI_VERSION, CAPABILITY_HOOKS, CAPABILITY_STRUCTURE_PARSER, CAPABILITY_STATE_STORE};
-#[cfg(not(feature="addon-b"))]
-const ID:&str="test.semantic-state-a";
-#[cfg(feature="addon-b")]
-const ID:&str="test.semantic-state-b";
-const NS:&str="semantic-state";
-const SCHEMA:&str="test.semantic-state";
+use skript_addon_sdk::{
+    ABI_VERSION, CAPABILITY_HOOKS, CAPABILITY_STATE_STORE, CAPABILITY_STRUCTURE_PARSER,
+};
+#[cfg(not(feature = "addon-b"))]
+const ID: &str = "test.semantic-state-a";
+#[cfg(feature = "addon-b")]
+const ID: &str = "test.semantic-state-b";
+const NS: &str = "semantic-state";
+const SCHEMA: &str = "test.semantic-state";
 pub(crate) struct SemanticStateAddon;
 fn effects()->HookEffects {HookEffects {diagnostics:vec![],context_updates:vec![],parse_requests:vec![],parse_results:vec![]}}
 fn error(message:impl Into<String>)->AddonError {AddonError {kind:AddonErrorKind::InvalidPayload,message:message.into(),diagnostics:vec![]}}

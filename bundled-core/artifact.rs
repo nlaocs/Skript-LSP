@@ -9,21 +9,19 @@ use std::path::Path;
 pub const COMPONENT: &str = "artifacts/core-library.wasm";
 pub const RECEIPT: &str = "artifacts/core-library.sha256";
 
-// Local dependencies of the wasm32 guest (parser-wasm without its host feature)
-// plus the encoder, workspace profile and locked third-party dependencies.
+// Guest and encoder sources, workspace profile and locked dependencies.
 pub const INPUTS: &[&str] = &[
     "Cargo.toml",
     "Cargo.lock",
     "core-library/Cargo.toml",
     "core-library/README.md",
     "core-library/src",
-    "parser-wasm/Cargo.toml",
-    "parser-wasm/README.md",
-    "parser-wasm/src",
-    "parser-wasm/wit",
-    "syntax-pattern-parser/Cargo.toml",
-    "syntax-pattern-parser/README.md",
-    "syntax-pattern-parser/src",
+    "skript-addon-sdk/Cargo.toml",
+    "skript-addon-sdk/README.md",
+    "skript-addon-sdk/build.rs",
+    "skript-addon-sdk/src",
+    "skript-addon-sdk/wit",
+    "xtask/build.rs",
     "xtask/Cargo.toml",
     "xtask/src",
     "bundled-core/artifact.rs",

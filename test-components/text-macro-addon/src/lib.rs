@@ -6,31 +6,25 @@
 //! changes, rejection, invalid output, resource limits, and guest traps.
 #![allow(missing_docs)] // `wit_bindgen` generates the exported guest API.
 
-wit_bindgen::generate!({
-    path: "../../parser-wasm/wit",
-    world: "parser-addon",
-    generate_unused_types: true,
-});
+use skript_addon_sdk::bindings::{exports, nlaocs};
 
 use exports::nlaocs::skript_parser_addon::{addon, ast_macro, hooks, text_macro, tree_macro};
 use nlaocs::skript_parser_addon::{
     state_store,
     types::{
         AbiVersion, AddonError, AddonErrorKind, AstMacroInput, AstMacroOutput,
-        CapabilityRequirement, CompatibilityError, CompatibilityErrorKind, ComponentManifest,
-        ContextUpdate, Diagnostic, DiagnosticSeverity, ExpressionExpectedType, HookDecision,
-        HookEffects, HookInvocation, HookMode, HookOutput, HookPhase, HookSelector,
-        HookSubscription, HookTarget, HostProfile, MappedSpan, MetadataEntry, OriginKind,
-        ParseRequest, Rejection, RelatedSpan, SourceOrigin, StateEncoding,
-        StateNamespaceDeclaration, StateNamespaceVisibility, StateScope, StateValue, TextEdit,
-        TextMacroInput, TextMacroOutput, TextRange, TreeMacroInput, TreeMacroOutput,
+        CapabilityRequirement, CompatibilityError, ComponentManifest, ContextUpdate, Diagnostic,
+        DiagnosticSeverity, ExpressionExpectedType, HookDecision, HookEffects, HookInvocation,
+        HookMode, HookOutput, HookPhase, HookSelector, HookSubscription, HookTarget, HostProfile,
+        MappedSpan, MetadataEntry, OriginKind, ParseRequest, Rejection, RelatedSpan, SourceOrigin,
+        StateEncoding, StateNamespaceDeclaration, StateNamespaceVisibility, StateScope, StateValue,
+        TextEdit, TextMacroInput, TextMacroOutput, TextRange, TreeMacroInput, TreeMacroOutput,
     },
 };
-use parser_wasm::{
+use skript_addon_sdk::{
     ABI_VERSION, AbiVersion as ParserAbiVersion, CAPABILITY_EPOCH_CANCELLATION_RESTART_SAFE,
     CAPABILITY_STATE_STORE, CAPABILITY_TEXT_MACRO, Capability as ParserCapability,
-    CapabilityRequirement as ParserCapabilityRequirement,
-    CompatibilityError as ParserCompatibilityError, validate_compatibility,
+    CapabilityRequirement as ParserCapabilityRequirement, validate_compatibility,
 };
 
 const COMPONENT_ID: &str = "nlaocs.test.text-macro";
@@ -155,7 +149,7 @@ impl addon::Guest for TextMacroAddon {
             &requirements,
             &capabilities,
         )
-        .map_err(map_compatibility_error)
+        .map_err(CompatibilityError::from)
     }
 }
 
@@ -464,32 +458,8 @@ fn addon_error(kind: AddonErrorKind, message: impl Into<String>) -> AddonError {
     }
 }
 
-fn map_compatibility_error(error: ParserCompatibilityError) -> CompatibilityError {
-    let (kind, subject) = match &error {
-        ParserCompatibilityError::AbiVersionMismatch { .. } => {
-            (CompatibilityErrorKind::AbiVersionMismatch, "abi".to_owned())
-        }
-        ParserCompatibilityError::MissingRequiredCapability { id, .. } => {
-            (CompatibilityErrorKind::MissingCapability, id.clone())
-        }
-        ParserCompatibilityError::CapabilityVersionTooOld { id, .. } => {
-            (CompatibilityErrorKind::CapabilityVersionTooOld, id.clone())
-        }
-        ParserCompatibilityError::BlankCapabilityId
-        | ParserCompatibilityError::DuplicateCapability { .. } => (
-            CompatibilityErrorKind::InvalidManifest,
-            "capabilities".to_owned(),
-        ),
-    };
-    CompatibilityError {
-        kind,
-        subject,
-        message: error.to_string(),
-    }
-}
-
 #[cfg(target_arch = "wasm32")]
-export!(TextMacroAddon);
+skript_addon_sdk::export!(TextMacroAddon);
 
 #[cfg(test)]
 mod tests {

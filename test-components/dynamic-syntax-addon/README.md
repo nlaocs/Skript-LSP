@@ -34,16 +34,14 @@ should copy.
 
 ## ABI Shape
 
-The crate generates guest bindings directly from `../../parser-wasm/wit` and
+The crate uses the SDK guest bindings and
 implements every export required by the `parser-addon` world.
 
 Hook behavior is implemented. Text, tree, and AST macro exports return
 `unsupported-capability`, because this fixture targets dynamic syntax rather
 than macro execution.
 
-Like CoreLibrary, it depends on `parser-wasm` with
-`default-features = false` so the guest reuses compatibility constants without
-linking Wasmtime.
+Like CoreLibrary, it uses `skript-addon-sdk` for compatibility constants.
 
 ## Building
 

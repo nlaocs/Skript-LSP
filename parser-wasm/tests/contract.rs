@@ -116,19 +116,11 @@ fn compare_names(actual: &BTreeSet<&str>, expected: &[&str]) -> Result<(), Strin
     }
 }
 
-mod host {
-    wasmtime::component::bindgen!({
-        path: "wit",
-        world: "parser-addon",
-    });
-}
+use parser_wasm::bindings as host;
+use skript_addon_sdk::bindings as guest;
 
-mod guest {
-    wit_bindgen::generate!({
-        path: "wit",
-        world: "parser-addon",
-        generate_unused_types: true,
-    });
+fn wit_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../skript-addon-sdk/wit")
 }
 
 #[test]
@@ -138,7 +130,7 @@ fn wit_package_resolves_with_the_expected_world_and_exports() {
         parser_wasm::AbiVersion::new(32, 0)
     );
 
-    let wit = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("wit");
+    let wit = wit_root();
     let mut resolve = wit_parser::Resolve::default();
     let (package, _) = resolve.push_dir(&wit).expect("WIT package must resolve");
     let package = &resolve.packages[package];
@@ -197,7 +189,7 @@ fn wit_package_resolves_with_the_expected_world_and_exports() {
 
 #[test]
 fn catalog_data_import_exposes_the_complete_source_query_surface() {
-    let wit = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("wit");
+    let wit = wit_root();
     let mut resolve = wit_parser::Resolve::default();
     let (package, _) = resolve.push_dir(&wit).expect("WIT package must resolve");
     let actual = surface_names(&resolve, package, "catalog-data", None);
@@ -206,7 +198,7 @@ fn catalog_data_import_exposes_the_complete_source_query_surface() {
 
 #[test]
 fn contract_name_checks_reject_added_removed_and_renamed_members() {
-    let wit = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("wit");
+    let wit = wit_root();
     for (file, interface, enum_name, member, declaration, addition, expected) in [
         (
             "types.wit",
@@ -557,7 +549,7 @@ fn guest_bindings_expose_typed_tree_edits() {
 }
 #[test]
 fn contract_defines_every_hook_phase_and_execution_mode() {
-    let wit = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("wit");
+    let wit = wit_root();
     let mut resolve = wit_parser::Resolve::default();
     let (package, _) = resolve.push_dir(&wit).expect("WIT package must resolve");
     for (name, expected) in [("hook-phase", HOOK_PHASES), ("hook-mode", HOOK_MODES)] {
@@ -611,7 +603,7 @@ fn bindings_expose_typed_matching_payload() {
 #[test]
 fn immutable_tree_queries_are_an_explicit_bounded_import_contract() {
     let mut resolve = wit_parser::Resolve::default();
-    let (package, _) = resolve.push_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("wit")).unwrap();
+    let (package, _) = resolve.push_dir(wit_root()).unwrap();
     let actual = surface_names(&resolve, package, "tree-data", None);
     compare_names(&actual, &["children", "details", "diagnostics", "info", "node", "roots", "span", "unavailable-bindings"]).unwrap();
     let types=&resolve.interfaces[resolve.packages[package].interfaces["types"]];
@@ -625,12 +617,15 @@ fn immutable_tree_queries_are_an_explicit_bounded_import_contract() {
 
 #[test]
 fn source_preparation_export_and_page_types_are_present() {
-    let mut resolve=wit_parser::Resolve::default();
-    let (package,_)=resolve.push_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("wit")).unwrap();
-    let addon=&resolve.interfaces[resolve.packages[package].interfaces["addon"]];
-    compare_names(&addon.functions.keys().map(String::as_str).collect(),
-        &["initialize","manifest","prepare-source-step"]).unwrap();
-    let types=&resolve.interfaces[resolve.packages[package].interfaces["types"]];
+    let mut resolve = wit_parser::Resolve::default();
+    let (package, _) = resolve.push_dir(wit_root()).unwrap();
+    let addon = &resolve.interfaces[resolve.packages[package].interfaces["addon"]];
+    compare_names(
+        &addon.functions.keys().map(String::as_str).collect(),
+        &["initialize", "manifest", "prepare-source-step"],
+    )
+    .unwrap();
+    let types = &resolve.interfaces[resolve.packages[package].interfaces["types"]];
     assert!(types.types.contains_key("source-preparation-context"));
     assert!(types.types.contains_key("source-preparation-status"));
     let catalog=imported_interface(&resolve,package,"catalog-data");

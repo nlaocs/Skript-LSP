@@ -1,8 +1,12 @@
 //! An isolated fixture variant: body hooks are inert; fresh Exit can fail.
-use crate::exports::nlaocs::skript_parser_addon::{addon,ast_macro,hooks,text_macro,tree_macro};
-use crate::nlaocs::skript_parser_addon::{state_store,types::*};
-use parser_wasm::{ABI_VERSION,CAPABILITY_HOOKS,CAPABILITY_STRUCTURE_PARSER,
-    CAPABILITY_EXPRESSION_PARSER,CAPABILITY_STATE_STORE,CAPABILITY_INCREMENTAL_STRUCTURE_BODY};
+use crate::exports::nlaocs::skript_parser_addon::{
+    addon, ast_macro, hooks, text_macro, tree_macro,
+};
+use crate::nlaocs::skript_parser_addon::{state_store, types::*};
+use skript_addon_sdk::{
+    ABI_VERSION, CAPABILITY_EXPRESSION_PARSER, CAPABILITY_HOOKS,
+    CAPABILITY_INCREMENTAL_STRUCTURE_BODY, CAPABILITY_STATE_STORE, CAPABILITY_STRUCTURE_PARSER,
+};
 
 const ID:&str="test.body-lifecycle";
 const INERT:&str="body-lifecycle.inert";

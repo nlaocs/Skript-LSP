@@ -64,9 +64,8 @@ The `parser.default-expression` capability adds typed omitted-capture providers
 to the existing subscription, selector, metadata and transaction contract.
 See the [DefaultExpression addon guide](../docs/default-expressions.md).
 
-`parser-wasm` owns both sides of the WebAssembly Component Model boundary
-between the Rust parser, mandatory CoreLibrary, and parser addon components.
-It contains the shared ABI model plus the optional native Wasmtime host.
+`parser-wasm` hosts CoreLibrary and parser addons using Wasmtime.
+It re-exports the ABI model from `skript-addon-sdk`.
 
 It does not parse Skript patterns or `.sk` source. It transports typed parser
 data, orders hook calls, enforces limits, and makes accepted component side
@@ -81,14 +80,7 @@ The default `host` feature enables Wasmtime, persistence, URL handling, and the
 parser-wasm = { path = "../parser-wasm" }
 ```
 
-WASM guest crates should disable default features:
-
-```toml
-parser-wasm = { path = "../parser-wasm", default-features = false }
-```
-
-That mode exposes ABI versions, capability IDs, and compatibility validation
-without linking the native host.
+Build guests with [skript-addon-sdk](../skript-addon-sdk/). The host uses the same WIT, ABI and capability checks.
 
 ## WIT Contract
 
@@ -386,7 +378,7 @@ An identity-replacing dynamic registration is outside this static family unless
 explicitly selected by a future contract; v1 never substitutes it by name.
 This selects syntax; it grants no semantic, runtime or storage certificate.
 Components using it must require the capability; older hosts reject them at
-initialization. This capability uses existing record layouts; the current world is WIT 0.49 / ABI 31.
+initialization. This capability uses existing record layouts in WIT 0.50 / ABI 32.
 The additive `parser.native-expression-inputs` v1 capability and the registered
 Expression context requirement `expression.native-inputs` provide an ownerless,
 immutable `host.expression.native-inputs.v1` metadata entry for the current call.
@@ -1164,7 +1156,7 @@ and the optional syntax Catalog.
 
 | Path | Responsibility |
 | --- | --- |
-| `wit/` | Component Model package, world, records, variants, and host imports |
+| `../skript-addon-sdk/wit/` | Component Model package, world, records, variants, and host imports |
 | `src/bindings.rs` | Wasmtime bindings generated from WIT |
 | `src/host.rs` | component lifecycle, subscriptions, dispatch, limits, and dynamic syntax bridge |
 | `src/host/document.rs` | atomic single-document pipeline, cancellation, and canonical AST result |

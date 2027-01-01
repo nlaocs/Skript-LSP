@@ -8,11 +8,10 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 fancy-regex = "0.19.0"
-parser-wasm = { path = "../parser-wasm", default-features = false }
+skript-addon-sdk = { path = "../skript-addon-sdk" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 sha2 = "0.10.9"
-wit-bindgen = "0.59.0"
 
 [package.metadata.component]
 package = "nlaocs:skript-parser-addon"

@@ -1,7 +1,7 @@
 //! Independent providers and downstream consumers for the public default ABI.
 
 use crate::nlaocs::skript_parser_addon::{state_store, types::*};
-use parser_wasm::{
+use skript_addon_sdk::{
     CAPABILITY_DEFAULT_EXPRESSION, CAPABILITY_EFFECT_PARSER, CAPABILITY_EXPRESSION_PARSER,
     CAPABILITY_HOOKS, CAPABILITY_STATE_STORE,
 };

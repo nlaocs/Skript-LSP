@@ -215,9 +215,17 @@ mod tests {
     fn native_class_info_keeps_its_full_type_lookup_requirement() {
         let handlers = super::super::handlers();
         for id in ["core.type.class-info", "core.type.entity-type"] {
-            let handler = handlers.iter().find(|handler| handler.handler_id == id).unwrap();
-            assert!(handler.context_requirements.iter().any(|requirement|
-                requirement == parser_wasm::REGISTERED_CONTEXT_ALL_TYPE_OPTIONS));
+            let handler = handlers
+                .iter()
+                .find(|handler| handler.handler_id == id)
+                .unwrap();
+            assert!(
+                handler
+                    .context_requirements
+                    .iter()
+                    .any(|requirement| requirement
+                        == skript_addon_sdk::REGISTERED_CONTEXT_ALL_TYPE_OPTIONS)
+            );
         }
     }
 

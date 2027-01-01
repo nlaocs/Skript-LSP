@@ -126,7 +126,8 @@ spelling-based parser for each structure.
 | [`syntaxes`](syntaxes/README.md) | Normalized catalog, registration identities, type relations, converters, and aliases. |
 | [`syntax-pattern-parser`](syntax-pattern-parser/README.md) | Parse registration patterns such as `(send|message) %string%`; not `.sk` source. |
 | [`skript-parser`](skript-parser/README.md) | Source ranges/maps, lossless indentation tree, recursive matching, structure entries, and function registry. |
-| [`parser-wasm`](parser-wasm/README.md) | WIT contract, Wasmtime hosting, lifecycle hooks, StateStore, and transactional pipelines. |
+| [`skript-addon-sdk`](skript-addon-sdk/README.md) | Parser WIT package, guest bindings, initialization and ABI negotiation. |
+| [`parser-wasm`](parser-wasm/README.md) | Wasmtime hosting, lifecycle hooks, StateStore, and transactional pipelines. |
 | [`core-library`](core-library/README.md) | Mandatory WASM component implementing built-in parsing semantics. |
 | [`skript-repl`](utilities/skript-repl/README.md) | One-line inspector and multiline document REPL with versioned JSON output. |
 | [`xtask`](xtask/README.md) | Build, encode, and validate CoreLibrary and test components. |
@@ -139,7 +140,7 @@ SkriptHub data.
 Library consumers can use `new_parser_host`. A host needs a loaded Catalog with
 runtime metadata, or an explicit runtime profile where that metadata is absent;
 `HostConfig::default()` alone is not a complete parser setup. Guest components
-depend on `parser-wasm` with `default-features = false`.
+depend on [`skript-addon-sdk`](skript-addon-sdk/README.md) with its default features.
 
 ## Limits to understand
 
