@@ -47,7 +47,12 @@ pub(super) fn matches_target(
     target: &Target,
     core: bool,
 ) -> bool {
-    if syntax.kind() != catalog_syntax_kind(kind) || (core && !syntax_is_owned_by_skript(syntax)) {
+    if syntax.kind() != catalog_syntax_kind(kind) {
+        return false;
+    }
+    // An exact registration identifies its provider already. Core can name a
+    // foreign expression root explicitly, but must not discover one by class.
+    if core && !matches!(target, Target::Registration(_)) && !syntax_is_owned_by_skript(syntax) {
         return false;
     }
     match target {

@@ -99,20 +99,35 @@ pub(super) fn changes(host: &mut ParserHost, revision: u64) -> DocumentParseResu
         })
         .collect::<Vec<_>>();
     assert_eq!(patterns, [3, 0]);
-    let retained = result
+    let origins = result
         .syntax_calls
         .iter()
         .filter(|call| {
             call.component_id == CORE_LIBRARY_COMPONENT_ID
                 && call.subscription_id == "core.effect-semantics"
         })
+        .map(|call| call.origin)
+        .collect::<Vec<_>>();
+    // An unchanged document can reuse Core output after a rejected load.
+    // Replayed effects count towards the result but do not enter Wasm.
+    let executed = origins
+        .iter()
+        .filter(|origin| matches!(origin, HookCallOrigin::Executed))
         .count();
-    let physical = probe.take_all().hooks["core.effect-semantics"].calls;
+    let physical = probe
+        .take_all()
+        .hooks
+        .get("core.effect-semantics")
+        .map_or(0, |sample| sample.calls);
     println!(
-        "Core effect hook entries {physical}, retained {retained}, selected patterns {patterns:?}"
+        "Core effect hook entries {physical}, retained {origins:?}, selected patterns {patterns:?}"
     );
-    assert_eq!(retained, patterns.len());
-    assert!(physical >= retained as u64);
+    assert_eq!(origins.len(), patterns.len());
+    assert!(!origins.contains(&HookCallOrigin::Attempted));
+    assert_eq!(physical, executed as u64);
+    if revision == 1 {
+        assert_eq!(executed, patterns.len());
+    }
     result
 }
 

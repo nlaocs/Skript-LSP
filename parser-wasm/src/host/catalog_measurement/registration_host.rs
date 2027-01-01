@@ -90,7 +90,7 @@ fn load(host: &mut ParserHost, file: &str) -> Result<ComponentInfo, HostError> {
     let start = Instant::now();
     let result = host.load_addon(&bytes);
     println!("{file} load {:?}, {result:?}", start.elapsed());
-    assert_eq!(previous.is_current(), result.is_err(), "{file}");
+    assert!(!previous.is_current(), "{file}");
     assert!(host.completion_type_certificate().is_current());
     result
 }

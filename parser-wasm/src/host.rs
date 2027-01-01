@@ -13836,6 +13836,9 @@ impl ParserHost {
         bytes: &[u8],
         mandatory_core: bool,
     ) -> Result<ComponentInfo, HostError> {
+        // Invalidate prior edit proofs even if negotiation later fails. The
+        // published registry stays intact until the new instance is ready.
+        self.revoke_completion_types();
         if bytes.is_empty() && mandatory_core {
             return Err(HostError::CoreLibraryMissing);
         }
@@ -13970,7 +13973,6 @@ impl ParserHost {
             &mut self.source_preparation_reports_dropped,
             prepared,
         );
-        self.revoke_completion_types();
         let component_index = self.components.len();
         let info = ComponentInfo {
             component_id: manifest.component_id.clone(),
