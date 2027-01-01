@@ -512,11 +512,20 @@ pub struct ParsedCaptureSemanticSummary {
     pub metadata: BTreeMap<String, String>,
 }
 
+/// An independently mapped secondary location in a capture diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedCaptureRelatedSpan {
+    pub message: String,
+    pub span: MatchSpan,
+}
+
 /// Open diagnostic payload returned by a native parser or an addon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedCaptureDiagnostic {
     pub message: String,
+    pub severity: crate::SemanticDiagnosticSeverity,
     pub span: Option<MatchSpan>,
+    pub related: Vec<ParsedCaptureRelatedSpan>,
     pub metadata: BTreeMap<String, String>,
 }
 
@@ -685,7 +694,9 @@ impl ParsedCaptureResult {
             value: None,
             diagnostics: vec![ParsedCaptureDiagnostic {
                 message: message.into(),
+                severity: crate::SemanticDiagnosticSeverity::Error,
                 span: Some(span),
+                related: Vec::new(),
                 metadata: BTreeMap::new(),
             }],
             attachments: Vec::new(),
@@ -723,6 +734,9 @@ impl ExpressionNode {
             for diagnostic in &mut capture.result.diagnostics {
                 if let Some(span) = diagnostic.span.as_mut() {
                     *span = mapper(span)?;
+                }
+                for related in &mut diagnostic.related {
+                    related.span = mapper(&related.span)?;
                 }
             }
             match capture.result.value.as_mut() {

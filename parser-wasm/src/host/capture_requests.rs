@@ -1,8 +1,8 @@
 //! Public parser requests made before the registered expression callback.
 use super::*;
 use skript_parser::{
-    MatchSpan, ParsedCaptureAttachment, ParsedCaptureDiagnostic, ParsedCaptureResult,
-    ParsedCaptureSemanticSummary, ParsedCaptureStatus, ParsedCaptureValue,
+    MatchSpan, ParsedCaptureAttachment, ParsedCaptureDiagnostic, ParsedCaptureRelatedSpan,
+    ParsedCaptureResult, ParsedCaptureSemanticSummary, ParsedCaptureStatus, ParsedCaptureValue,
 };
 
 pub(super) fn external(id: &str) -> bool {
@@ -163,15 +163,25 @@ fn project(result: ParseResult, span: &MatchSpan) -> Result<ParsedCaptureResult,
             });
         }
     }
-    for d in diagnostics {
-        let mapped = parser_mapped_span_from_wit(&d.span)?;
+    let location = |mapped: skript_parser::MappedSpan| MatchSpan {
+        local_range: mapped.virtual_range,
+        mapped,
+    };
+    for diagnostic in diagnostics {
+        let d = semantic_diagnostic_from_wit(&diagnostic)?;
         child.diagnostics.push(ParsedCaptureDiagnostic {
             message: d.message,
+            severity: d.severity,
             metadata: BTreeMap::from([("code".into(), d.code)]),
-            span: Some(MatchSpan {
-                local_range: mapped.virtual_range,
-                mapped,
-            }),
+            span: Some(location(d.span)),
+            related: d
+                .related
+                .into_iter()
+                .map(|related| ParsedCaptureRelatedSpan {
+                    message: related.message,
+                    span: location(related.span),
+                })
+                .collect(),
         });
     }
     Ok(child)

@@ -7010,7 +7010,7 @@ fn parsed_capture_to_wit(capture: &ParserParsedCapture, input: &str) -> WitParse
                     .get("code")
                     .cloned()
                     .unwrap_or_else(|| "parser.capture".to_owned()),
-                severity: DiagnosticSeverity::Error,
+                severity: diagnostic_severity_to_wit(diagnostic.severity),
                 message: diagnostic.message.clone(),
                 span: mapped_span_to_wit(
                     diagnostic
@@ -7020,7 +7020,14 @@ fn parsed_capture_to_wit(capture: &ParserParsedCapture, input: &str) -> WitParse
                         .mapped
                         .clone(),
                 ),
-                related: Vec::new(),
+                related: diagnostic
+                    .related
+                    .iter()
+                    .map(|related| RelatedSpan {
+                        message: related.message.clone(),
+                        span: mapped_span_to_wit(related.span.mapped.clone()),
+                    })
+                    .collect(),
             })
             .collect(),
     }
@@ -7765,16 +7772,20 @@ fn promote_candidate_semantic_diagnostics(effects: &mut HookEffects, candidate: 
     }
 }
 
+fn diagnostic_severity_to_wit(severity: ParserSemanticDiagnosticSeverity) -> DiagnosticSeverity {
+    match severity {
+        ParserSemanticDiagnosticSeverity::Error => DiagnosticSeverity::Error,
+        ParserSemanticDiagnosticSeverity::Warning => DiagnosticSeverity::Warning,
+        ParserSemanticDiagnosticSeverity::Information => DiagnosticSeverity::Information,
+        ParserSemanticDiagnosticSeverity::Hint => DiagnosticSeverity::Hint,
+    }
+}
+
 fn semantic_diagnostic_to_wit(diagnostic: &ParserSemanticDiagnostic) -> Diagnostic {
     Diagnostic {
         code: diagnostic.code.clone(),
         message: diagnostic.message.clone(),
-        severity: match diagnostic.severity {
-            ParserSemanticDiagnosticSeverity::Error => DiagnosticSeverity::Error,
-            ParserSemanticDiagnosticSeverity::Warning => DiagnosticSeverity::Warning,
-            ParserSemanticDiagnosticSeverity::Information => DiagnosticSeverity::Information,
-            ParserSemanticDiagnosticSeverity::Hint => DiagnosticSeverity::Hint,
-        },
+        severity: diagnostic_severity_to_wit(diagnostic.severity),
         span: mapped_span_to_wit(diagnostic.span.clone()),
         related: diagnostic
             .related

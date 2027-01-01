@@ -189,6 +189,54 @@ fn malformed_or_absent_associations_make_no_claim_despite_equal_spans() {
 }
 
 #[test]
+fn capture_diagnostics_rebase_each_related_location_independently() {
+    let mut outer = expression();
+    let mut result = crate::ParsedCaptureResult::failure("test", outer.span.clone(), "bad input");
+    let diagnostic = &mut result.diagnostics[0];
+    assert_eq!(
+        diagnostic.severity,
+        crate::SemanticDiagnosticSeverity::Error
+    );
+    assert!(diagnostic.related.is_empty());
+    diagnostic.related.push(crate::ParsedCaptureRelatedSpan {
+        message: "end".into(),
+        span: MatchSpan {
+            local_range: TextRange::empty(1),
+            mapped: MappedSource::identity("x")
+                .map_range(TextRange::empty(1))
+                .unwrap(),
+        },
+    });
+    outer.routed_captures.push(crate::ParsedCapture {
+        capture_index: 0,
+        binding: crate::RegisteredCaptureBinding {
+            capture_index: 0,
+            parser_id: "test".into(),
+            required: false,
+            options: BTreeMap::new(),
+        },
+        result,
+    });
+    let full = MappedSource::identity("prefix x");
+    outer
+        .try_map_spans(&mut |span| -> Result<_, ()> {
+            let range = TextRange::new(span.local_range.start + 7, span.local_range.end + 7);
+            Ok(MatchSpan {
+                local_range: range,
+                mapped: full.map_range(range).unwrap(),
+            })
+        })
+        .unwrap();
+    let diagnostic = &outer.routed_captures[0].result.diagnostics[0];
+    assert_eq!(diagnostic.span.as_ref(), Some(&outer.span));
+    assert_eq!(diagnostic.related[0].span.local_range, TextRange::empty(8));
+    assert_eq!(
+        diagnostic.related[0].span.mapped,
+        full.map_range(TextRange::empty(8)).unwrap()
+    );
+}
+
+#[test]
 fn recursive_source_mapping_preserves_explicit_associations_and_groups() {
     let inner = node(
         vec![typed(7, Some("valid"), TypeCaptureState::Explicit)],
