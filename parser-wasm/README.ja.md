@@ -225,6 +225,7 @@ Multiplicityを確定するか、候補をrejectできます。componentはseman
 生成した式・効果には `inputs` を単独で指定できます。提供元と完全修飾名で定義を特定し、
 パターン番号と原文の組、指定があれば提供元の版を照合します。パターンを絞り込むため、
 登録全体を指定する式の根には使えません。
+組ごとに版を指定する場合は、専用の購読を持つ登録計画が必要です。
 `parser-class`は`kind: Type`だけで使用でき、
 SSGが出力した完全一致のparser classへ照合します。複数targetはORとして扱われるため、1つのhandlerで複数のstatic登録とdynamic
 definitionを処理できます。hostはstatic targetを読み込み時に一度だけcatalogへ照合し、解決したdefinitionIdと

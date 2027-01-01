@@ -14,6 +14,19 @@ pub(super) fn external(id: &str) -> bool {
     )
 }
 
+pub(super) fn validate_root(result: &ParseResult) -> Result<(), HostError> {
+    if result.status == WitParseResultStatus::Success
+        && !matches!(result.roots.as_slice(), [id] if result.nodes.iter().any(|node|
+            node.node_id==*id && node.status==WitParseResultStatus::Success))
+    {
+        return Err(HostError::InvalidParseResult {
+            parser_id: result.parser_id.clone(),
+            message: "a successful capture requires one successful root".into(),
+        });
+    }
+    Ok(())
+}
+
 pub(super) fn execute(
     hooks: &mut WasmPatternHooks<'_>,
     binding: &RegisteredCaptureBinding,
@@ -162,4 +175,70 @@ fn project(result: ParseResult, span: &MatchSpan) -> Result<ParsedCaptureResult,
         });
     }
     Ok(child)
+}
+
+#[test]
+fn only_a_single_successful_root_can_supply_a_capture_value() {
+    let span = MatchSpan {
+        local_range: ParserTextRange::new(0, 1),
+        mapped: MappedSource::identity("x")
+            .map_range(ParserTextRange::new(0, 1))
+            .unwrap(),
+    };
+    let mut result = ParseResult {
+        host_token: 1,
+        request_id: 1,
+        parser_id: "fixture.parser".into(),
+        status: WitParseResultStatus::Success,
+        roots: vec![0],
+        nodes: vec![ParseResultNode {
+            node_id: 0,
+            parser_id: "fixture.parser".into(),
+            kind: "fixture".into(),
+            status: WitParseResultStatus::Partial,
+            text: "x".into(),
+            span: mapped_span_to_wit(span.mapped.clone()),
+            expected_types: vec![],
+            summary: Some(WitParseSummary {
+                kind: "fixture".into(),
+                definition_id: None,
+                registration_id: None,
+                element_class: None,
+                pattern_index: None,
+                return_type: Some("java.lang.String".into()),
+                possible_return_types: vec![],
+                possible_return_types_state: WitPossibleReturnTypesState::Unresolved,
+                multiplicity: Some(WitDynamicMultiplicity::Single),
+                default_expression: None,
+                public_data: vec![],
+                metadata: vec![],
+            }),
+            children: vec![],
+            function: None,
+            attachments: vec![WitAddonAttachment {
+                owner_component_id: "fixture".into(),
+                schema_id: "example".into(),
+                schema_version: 1,
+                encoding: "raw".into(),
+                bytes: vec![1],
+            }],
+            diagnostics: vec![],
+            metadata: vec![],
+        }],
+        diagnostics: vec![],
+    };
+    assert!(validate_root(&result).is_err());
+    for status in [WitParseResultStatus::Partial, WitParseResultStatus::Failed] {
+        result.status = status;
+        validate_root(&result).unwrap();
+        let value = project(result.clone(), &span).unwrap();
+        assert!(value.value.is_none() && value.summary.is_none() && value.attachments.is_empty());
+    }
+    result.status = WitParseResultStatus::Success;
+    result.nodes[0].status = WitParseResultStatus::Success;
+    validate_root(&result).unwrap();
+    let value = project(result.clone(), &span).unwrap();
+    assert!(value.value.is_some() && value.summary.is_some() && value.attachments.len() == 1);
+    result.roots.push(0);
+    assert!(validate_root(&result).is_err());
 }

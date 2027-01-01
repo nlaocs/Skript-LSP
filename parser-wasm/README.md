@@ -305,6 +305,7 @@ more targets in `registered-syntax-handlers`. Each target is a `definition`,
 `dynamic-handler` target. A generated expression or effect may instead use one
 `inputs` target. It selects one definition by provider and full class and
 restricts the accepted (index, source) pairs, optionally by provider version.
+Versioned pairs require a binding plan with dedicated subscriptions.
 A filtered handler cannot be a registration-wide expression root.
 `parser-class` is valid only for `kind: Type` and
 matches the exact parser class exported by SSG. Targets use OR

@@ -871,19 +871,39 @@
               {
                 "groups": [],
                 "index": 0,
-                "parser": null,
+                "parser": "host.expression",
                 "patternSpan": [
                   14,
                   18
                 ],
-                "resolved": null,
+                "resolved": {
+                  "captures": [],
+                  "children": [],
+                  "expression": {
+                    "kind": "literal",
+                    "parser": "core.literal.entity-data"
+                  },
+                  "function": null,
+                  "mark": 0,
+                  "multiplicity": "Single",
+                  "possibleTypes": [
+                    "ch.njol.skript.entity.EntityData"
+                  ],
+                  "possibleTypesState": "Complete",
+                  "returnType": "ch.njol.skript.entity.EntityData",
+                  "span": [
+                    13,
+                    19
+                  ],
+                  "tags": []
+                },
                 "source": "player",
                 "span": [
                   4,
                   10
                 ],
                 "state": "regex",
-                "status": null
+                "status": "Success"
               }
             ],
             "children": [],
@@ -998,19 +1018,39 @@
                         {
                           "groups": [],
                           "index": 0,
-                          "parser": null,
+                          "parser": "host.expression",
                           "patternSpan": [
                             14,
                             18
                           ],
-                          "resolved": null,
+                          "resolved": {
+                            "captures": [],
+                            "children": [],
+                            "expression": {
+                              "kind": "literal",
+                              "parser": "core.literal.entity-data"
+                            },
+                            "function": null,
+                            "mark": 0,
+                            "multiplicity": "Single",
+                            "possibleTypes": [
+                              "ch.njol.skript.entity.EntityData"
+                            ],
+                            "possibleTypesState": "Complete",
+                            "returnType": "ch.njol.skript.entity.EntityData",
+                            "span": [
+                              39,
+                              45
+                            ],
+                            "tags": []
+                          },
                           "source": "player",
                           "span": [
                             39,
                             45
                           ],
                           "state": "regex",
-                          "status": null
+                          "status": "Success"
                         }
                       ],
                       "children": [],
@@ -1910,19 +1950,39 @@
               {
                 "groups": [],
                 "index": 0,
-                "parser": null,
+                "parser": "host.expression",
                 "patternSpan": [
                   14,
                   18
                 ],
-                "resolved": null,
+                "resolved": {
+                  "captures": [],
+                  "children": [],
+                  "expression": {
+                    "kind": "literal",
+                    "parser": "core.literal.entity-data"
+                  },
+                  "function": null,
+                  "mark": 0,
+                  "multiplicity": "Single",
+                  "possibleTypes": [
+                    "ch.njol.skript.entity.EntityData"
+                  ],
+                  "possibleTypesState": "Complete",
+                  "returnType": "ch.njol.skript.entity.EntityData",
+                  "span": [
+                    13,
+                    19
+                  ],
+                  "tags": []
+                },
                 "source": "player",
                 "span": [
                   4,
                   10
                 ],
                 "state": "regex",
-                "status": null
+                "status": "Success"
               }
             ],
             "children": [],
@@ -2037,19 +2097,39 @@
                         {
                           "groups": [],
                           "index": 0,
-                          "parser": null,
+                          "parser": "host.expression",
                           "patternSpan": [
                             14,
                             18
                           ],
-                          "resolved": null,
+                          "resolved": {
+                            "captures": [],
+                            "children": [],
+                            "expression": {
+                              "kind": "literal",
+                              "parser": "core.literal.entity-data"
+                            },
+                            "function": null,
+                            "mark": 0,
+                            "multiplicity": "Single",
+                            "possibleTypes": [
+                              "ch.njol.skript.entity.EntityData"
+                            ],
+                            "possibleTypesState": "Complete",
+                            "returnType": "ch.njol.skript.entity.EntityData",
+                            "span": [
+                              39,
+                              45
+                            ],
+                            "tags": []
+                          },
                           "source": "player",
                           "span": [
                             39,
                             45
                           ],
                           "state": "regex",
-                          "status": null
+                          "status": "Success"
                         }
                       ],
                       "children": [],

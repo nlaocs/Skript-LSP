@@ -6871,10 +6871,22 @@ fn parsed_input_to_wit(
     catalog: Option<&Catalog>,
 ) -> WitParsedCapture {
     let mut child = parsed_capture_to_wit(capture, input);
-    child.expected_types = match raw
+    let slot = raw
         .iter()
-        .find(|c| c.capture_index() == capture.capture_index)
-    {
+        .find(|c| c.capture_index() == capture.capture_index);
+    // A document child can carry document offsets while the hook's input
+    // contains just the statement. The matcher already saved the exact text.
+    match slot {
+        Some(PatternCapture::TypeExpression {
+            state: skript_parser::TypeCaptureState::Explicit,
+            value,
+            ..
+        })
+        | Some(PatternCapture::Regex { value, .. }) => child.text.clone_from(value),
+        Some(PatternCapture::TypeExpression { .. }) => child.text.clear(),
+        None => {}
+    }
+    child.expected_types = match slot {
         Some(PatternCapture::TypeExpression { expression, .. }) => expression
             .alternatives
             .iter()
@@ -12983,15 +12995,8 @@ impl ParserHost {
             .pop()
             .expect("length was checked");
         let validated = validate_parse_result(request, &parsed).and_then(|()| {
-            if single_capture
-                && parsed.status == WitParseResultStatus::Success
-                && !matches!(parsed.roots.as_slice(), [id] if parsed.nodes.iter().any(|node|
-                        node.node_id == *id && node.status == WitParseResultStatus::Success))
-            {
-                return Err(HostError::InvalidParseResult {
-                    parser_id: request.parser_id.clone(),
-                    message: "a successful capture requires one successful root".into(),
-                });
+            if single_capture {
+                capture_requests::validate_root(&parsed)?;
             }
             Ok(())
         });

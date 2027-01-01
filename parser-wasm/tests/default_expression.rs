@@ -730,13 +730,14 @@ fn ternary_catalog(source: &Catalog, route: bool) -> Arc<Catalog> {
         "%objects% if <.+>[,] (otherwise|else) %objects%"
     );
     if !route {
-        // A static, unbound control retains the original parsed pattern.
-        ternary.common.element_class = ClassName("fixture.Unrouted".to_owned());
-        ternary.common.addon.name = "FixtureAddon".to_owned();
-        ternary.common.definition_id = DefinitionId("expression:fixture.unrouted".to_owned());
-        ternary.common.registration_id = RegistrationId("expression:fixture.unrouted:0".to_owned());
+        // Regex patterns still need a semantic handler. The fixture consumes
+        // the expression without declaring any parser for its middle slot.
+        let pattern = ternary.common.patterns[0].source.clone();
+        configure_common(&mut ternary.common, EXPRESSION_ID, &[&pattern], source);
         ternary.return_type = Some(ClassName("java.lang.Object".to_owned()));
         ternary.return_type_state = ReturnTypeState::Static;
+        ternary.possible_return_types = vec![ClassName("java.lang.Object".to_owned())];
+        ternary.possible_return_types_state = PossibleReturnTypesState::Complete;
         ternary.return_type_multiplicity = Some(Multiplicity::Single);
         ternary.return_type_multiplicity_state = ResolutionState::Resolved;
     }
@@ -779,9 +780,25 @@ fn ternary_keeps_the_last_expression_at_slot_two_with_or_without_a_condition_rou
                 },
             )
             .unwrap();
+            if !route {
+                host.load_addon(ADDON_B).unwrap();
+            }
             let transaction = begin(&host, 1);
             let result = parse(&mut host, &transaction, text, "trap", 1);
-            let root = selected(&result);
+            let root = &result
+                .matches
+                .selected
+                .as_ref()
+                .unwrap_or_else(|| panic!("missing ternary for {version}, route={route}"))
+                .node;
+            if !route {
+                assert_eq!(
+                    root.metadata
+                        .get("test.expression-data-b/default-child-count")
+                        .map(String::as_str),
+                    Some("0")
+                );
+            }
             assert!(matches!(
                 root.kind,
                 ExpressionNodeKind::Registered {
@@ -831,7 +848,7 @@ fn ternary_keeps_the_last_expression_at_slot_two_with_or_without_a_condition_rou
                 } else {
                     assert_eq!(child.binding_parser_id(), "host.expression");
                     let actual = summary.return_type.as_ref().expect("typed numeric child");
-                    assert_ne!(actual.as_str(), "java.lang.Object");
+                    assert_eq!(actual.as_str(), "java.lang.Long");
                     assert_eq!(summary.multiplicity, Some(Multiplicity::Single));
                 }
             }

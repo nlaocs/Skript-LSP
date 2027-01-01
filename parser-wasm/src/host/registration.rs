@@ -328,8 +328,16 @@ pub(super) fn prepare(
         let mut active = resolve_registered_handler_bindings(manifest, catalog);
         let mut excluded = BTreeMap::new();
         for (handler, binding) in manifest.registered_syntax_handlers.iter().zip(&mut active) {
-            if !matches!(handler.targets.as_slice(), [Target::Inputs(_)]) {
+            let [Target::Inputs(family)] = handler.targets.as_slice() else {
                 continue;
+            };
+            // Aggregate hooks can ask whether a registration is active, but
+            // cannot distinguish versions of an individual pattern inside it.
+            if family.patterns.iter().any(|p| p.provider_version.is_some()) {
+                return Err(invalid(format!(
+                    "{} needs a dedicated subscription for versioned input patterns",
+                    handler.handler_id
+                )));
             }
             let rule = BindingRule {
                 handler_id: handler.handler_id.clone(),

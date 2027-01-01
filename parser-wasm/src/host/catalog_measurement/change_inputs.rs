@@ -345,6 +345,73 @@ fn exercise(snapshot: ssg::Snapshot, version: &str, schema: u32) {
     assert!(!selected(&incomplete).is_some_and(|effect| effect.metadata.contains_key(CHANGE)));
     let repaired = parse(&mut host, "editing", 2, INCREASE.0);
     assert_eq!(check(&repaired, row, INCREASE), fresh.unwrap());
+    if schema == 5 {
+        check_bounds(&mut host, version);
+    }
+}
+
+fn check_bounds(host: &mut ParserHost, version: &str) {
+    let text = "random integer from 2 to 7";
+    let document_id = "file:///workspace/bounds.sk";
+    let tx = host
+        .begin_parse("file:///workspace", document_id, 1)
+        .unwrap();
+    let result = host
+        .parse_expression_in_parse(
+            &tx,
+            InvocationContext {
+                invocation_id: 1,
+                subscription_id: String::new(),
+                document_id: document_id.into(),
+                document_revision: 1,
+                expansion: None,
+                syntax_context: 0,
+            },
+            ExpressionParseRequest {
+                source: &MappedSource::identity(text),
+                range: TextRange::new(0, text.len()),
+                expected_types: vec![skript_parser::ExpressionExpectedType {
+                    class_name: ClassName("java.lang.Number".into()),
+                    plural: false,
+                }],
+                context: ExpressionParseContext::default(),
+            },
+            ExpressionParserConfig::default(),
+        )
+        .unwrap();
+    tx.cancel().unwrap();
+    assert!(result.failures.is_empty());
+    let node = result.matches.selected.unwrap().node;
+    assert!(matches!(
+        &node.kind,
+        ExpressionNodeKind::Registered { element_class, pattern_index: 0, .. }
+            if element_class.as_str() == "ch.njol.skript.expressions.ExprRandomNumber"
+    ));
+    let offset = usize::from(version == "2.15.4");
+    if offset == 1 {
+        assert!(node.tags.iter().any(|tag| tag.value == "integer"));
+        assert!(matches!(
+            &node.captures[0],
+            PatternCapture::TypeExpression {
+                state: TypeCaptureState::Null,
+                ..
+            }
+        ));
+    } else {
+        assert_eq!(node.mark, 1);
+    }
+    let bounds = node
+        .parsed_capture_refs()
+        .map(|child| (child.capture_index(), child.span().mapped.virtual_range))
+        .collect::<Vec<_>>();
+    println!("{version} {text:?} {bounds:?}");
+    assert_eq!(
+        bounds,
+        [
+            (offset, TextRange::new(20, 21)),
+            (offset + 1, TextRange::new(25, 26))
+        ]
+    );
 }
 
 #[test]

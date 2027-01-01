@@ -188,4 +188,26 @@ fn version_constraints_apply_to_each_input_pair() {
             i == 1
         );
     }
+    let mut aggregate = entry.manifest.clone();
+    // Initialization stamps annotation owners. Restore the declaration before
+    // feeding it through manifest validation again.
+    for annotation in &mut aggregate.catalog_annotations {
+        for entry in &mut annotation.metadata {
+            entry.owner_component_id = None;
+        }
+    }
+    let declared = aggregate
+        .registered_syntax_handlers
+        .iter_mut()
+        .find(|h| h.handler_id == HANDLER)
+        .unwrap();
+    *declared = handler;
+    assert!(matches!(
+        registration::prepare(
+            &mut aggregate,
+            host.config.syntax_catalog.as_deref(),
+            &host.capabilities
+        ),
+        Err(HostError::InvalidManifest { message }) if message.contains("dedicated subscription")
+    ));
 }
