@@ -61,7 +61,7 @@ parser hostのintegration testがこれらのartifactを埋め込みます。
 4. raw core Wasm moduleを読む
 5. `wit-component::ComponentEncoder`でcomponent metadataを埋め込む
 6. encode済みComponentを検証する
-7. parser-addonのexportだけが正確に存在することを要求する
+7. 内蔵の parser-addon に対して公開名の集合と入出力の型を検査する
 8. 同じディレクトリに作成した一時ファイルで成果物をアトミックに置き換える
 
 CoreLibrary の生成では、コンパイル前に以前のハッシュ値を無効にします。
@@ -95,14 +95,14 @@ rustup target add wasm32-unknown-unknown
 実guest fixtureが必要になった場合:
 
 1. crateをworkspaceへ追加する
-2. `parser-wasm/wit`からbindingを生成する
-3. `parser-wasm`へ`default-features = false`で依存する
+2. [skript-addon-sdk](../skript-addon-sdk/) に依存する
+3. SDK のバインディングとエクスポート用マクロを使う
 4. package、module、artifact、display nameを持つ`ComponentSpec`を追加する
 5. 適切なbuild commandへ追加する
 6. artifactを埋め込むintegration coverageを追加する
 7. CIのbuild stepを`cargo test`より前に置く
 
-`validate_component`を迂回しないでください。native guest testだけでは、生成fileが正しい
+`component::validate`を迂回しないでください。native guest testだけでは、生成fileが正しい
 Componentであり、期待したworld exportを持つことを証明できません。
 
 ## テスト
@@ -124,3 +124,18 @@ build command自体が重要なintegration checkです。workspace全体のtest�
 Cargo のファイルロックと環境のビルドガードを守り、実行中サーバーが使う生成物を
 削除しません。導入済み実行ファイルを置き換える前に、現行版と検証済みの復元用コピーを
 保持します。
+
+## 外部ゲスト
+
+ネイティブの xtask は [SDK の WIT](../skript-addon-sdk/wit/) を内蔵します。
+作者は実行ファイルと [SDK の利用例](../skript-addon-sdk/) を使って本体の外でビルドできます。
+
+```sh
+xtask componentize input.wasm output.wasm
+xtask check-component output.wasm
+```
+
+前者はモジュールを component に変換し、検証後に出力を置き換えます。後者は既存の
+component を検査します。使わない import は省略できます。未知の必須 import と
+関数の型違いは拒否します。[パッケージと実ホストの試験手順](README.md#external-guests)
+では Python 3.12 以降を使い、通常名と別名の独立したプロジェクトを作成します。

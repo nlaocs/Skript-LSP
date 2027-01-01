@@ -62,7 +62,7 @@ Both commands use the same `ComponentSpec` pipeline:
 4. read the raw core Wasm module
 5. use `wit-component::ComponentEncoder` to embed component metadata
 6. validate the encoded Component
-7. require exactly the parser-addon exports
+7. check the exact export set and component types against the embedded parser-addon world
 8. replace the artifact atomically from a temporary file in the same directory
 
 CoreLibrary generation invalidates the previous hashes before compilation.
@@ -100,14 +100,14 @@ calls the complete SSG source/query import from inside the guest component.
 When another real guest fixture is needed:
 
 1. add its crate to the workspace
-2. generate bindings from `parser-wasm/wit`
-3. depend on `parser-wasm` with `default-features = false`
+2. depend on [skript-addon-sdk](../skript-addon-sdk/)
+3. use its guest bindings and export macro
 4. add a `ComponentSpec` with package, module, artifact, and display names
 5. include it in the appropriate build command
 6. add integration coverage that embeds the artifact
 7. keep the CI build step before `cargo test`
 
-Do not bypass `validate_component`; native guest tests alone cannot prove that
+Do not bypass `component::validate`. Native guest tests alone cannot prove that
 the produced file is a valid Component with the expected world exports.
 
 ## Testing
@@ -130,3 +130,32 @@ target directory for each validation run. Keep the component subdirectories that
 `xtask` derives from that target. Respect Cargo file locks and any environment
 build guard, and do not remove artifacts used by a running server. Keep the
 currently installed executable and a verified rollback copy before replacing it.
+
+## External guests
+
+Build the native tool once and copy the executable to the author's machine.
+It embeds the resolved [SDK WIT](../skript-addon-sdk/wit/). See the
+[standalone example](../skript-addon-sdk/) for the project and release settings.
+
+```sh
+xtask componentize input.wasm output.wasm
+xtask check-component output.wasm
+```
+
+The first command wraps a raw module and replaces the destination after
+validation. The second checks an existing component. Unused imports can be
+omitted. An unknown required import or a changed function signature fails.
+
+To test the packaged SDK, use Python 3.12+ and an unused directory outside
+this checkout. The script creates fresh normal and renamed Cargo projects,
+checks dependency resolution, and builds incompatible fixtures separately.
+Use the same directory for the host test. Adjust the executable suffix and
+target paths for your platform and Cargo configuration.
+
+```sh
+cargo run --locked -p xtask -- build-core-library
+cargo package --locked -p skript-addon-sdk
+export SKRIPT_GUEST_DIR="$(mktemp -d)/guests"
+python3 xtask/tests/external.py target/package/skript-addon-sdk-0.1.0.crate target/debug/xtask "$SKRIPT_GUEST_DIR"
+cargo test --locked -p bundled-core --test external_addon -- --ignored --nocapture
+```
