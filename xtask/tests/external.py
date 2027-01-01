@@ -150,6 +150,9 @@ def variants(guest, sdk, tool, out):
 
 
 def registered_guests(guest, tool, out):
+    for name in ("probe", "word"):
+        source = (Path(__file__).parent / f"fixtures/{name}.rs").read_text(encoding="utf-8")
+        build(guest, source, tool, out / f"{name}.wasm")
     template = (Path(__file__).parent / "fixtures/syntax.rs").read_text(encoding="utf-8")
     variant = 'const VARIANT: &str = "change";'
     assert template.count(variant) == 1

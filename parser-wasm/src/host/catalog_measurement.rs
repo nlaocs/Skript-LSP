@@ -7,6 +7,8 @@ use crate::bindings::nlaocs::skript_parser_addon::types::HookInvocation;
 use std::time::Instant;
 mod boundary;
 mod change_control;
+mod change_inputs;
+mod probe_routes;
 mod effect_fuel;
 mod lifecycle;
 mod registration_host;
