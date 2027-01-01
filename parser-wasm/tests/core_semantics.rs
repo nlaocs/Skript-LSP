@@ -478,6 +478,24 @@ fn exit_uses_target_specific_depth_and_checks_all_count_patterns() {
 }
 
 #[test]
+fn unknown_change_pairs_are_not_interpreted_as_known_operations() {
+    let mut fixture = Fixture::new("2.15.4");
+    for (index, source) in [
+        (0, "(add|give) %objects% to %objects%"),
+        (0, "increase %~objects% by %objects%"),
+        (1, "(add|give) %objects% to %~objects%"),
+    ] {
+        let mut payload = fixture.effect(".EffChange", index, 0, None);
+        payload.candidate.as_mut().unwrap().pattern = source.into();
+        let result = fixture.run(HookPayload::Effect(payload));
+        assert!(result.effects.diagnostics.iter().any(|d| {
+            d.code == "core.eff-change.unknown-pattern" && d.severity == DiagnosticSeverity::Warning
+        }));
+        assert!(effect_metadata(&result, "semantic.variable-change").is_none());
+    }
+}
+
+#[test]
 fn cancel_modes_validate_event_hierarchy_delay_and_diagnostics() {
     let mut fixture = Fixture::new("2.15.4");
     for (pattern, mode) in [(0, "cancel-event"), (1, "uncancel-event")] {
