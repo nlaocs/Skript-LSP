@@ -313,6 +313,17 @@ pub(crate) struct StateReadCertificate {
 }
 
 impl ParseTransaction {
+    #[cfg(test)]
+    pub(crate) fn observed_reads_from(&self, component: &str) -> usize {
+        self.lock()
+            .unwrap()
+            .observations
+            .entries
+            .iter()
+            .filter(|entry| entry.component == component)
+            .count()
+    }
+
     pub(crate) fn enable_read_observations(&self) -> Result<(), StateError> {
         let mut parse = self.lock()?;
         parse.ensure_open()?;

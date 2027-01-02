@@ -9,6 +9,7 @@ mod boundary;
 mod change_control;
 mod change_inputs;
 mod effect_fuel;
+mod host_recovery;
 mod lifecycle;
 mod probe_routes;
 mod regex_inputs;
@@ -804,8 +805,25 @@ fn canonical(result: &DocumentParseResult) -> String {
         }
     }
     let mut effects = result.effects.clone();
+    let mut receipts = BTreeMap::new();
     for parsed in &mut effects.parse_results {
         parsed.host_token = 0;
+        for node in &mut parsed.nodes {
+            // Preserve aliasing while comparing receipts from different hosts.
+            for entry in node.metadata.iter_mut().chain(
+                node.summary
+                    .iter_mut()
+                    .flat_map(|summary| &mut summary.metadata),
+            ) {
+                if entry.owner_component_id.is_none()
+                    && entry.key == "parser.semantic-writer-receipt.v1"
+                {
+                    let next = receipts.len();
+                    let id = receipts.entry(entry.value.clone()).or_insert(next);
+                    entry.value = format!("receipt:{id}");
+                }
+            }
+        }
     }
     let witnesses = result.semantic_witnesses();
     let proof = result

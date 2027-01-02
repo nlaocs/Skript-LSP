@@ -1,93 +1,23 @@
 //! Compare child parser entry and adoption on matching input spans.
 use super::*;
 use std::{env, fs, path::PathBuf};
-use syntaxes::{CatalogParts, Pattern};
+#[path = "../../../tests/support/probe.rs"]
+mod probe;
+use probe::{CASES, registration};
 
-const CASES: [&str; 23] = [
-    "Native",
-    "Required",
-    "Optional",
-    "AbsentRequired",
-    "AbsentOptional",
-    "Decline",
-    "Unclaimed",
-    "Corrupt",
-    "Explicit",
-    "ExplicitAbsent",
-    "Dynamic",
-    "ExplicitError",
-    "ExplicitWarning",
-    "ExplicitInfo",
-    "ExplicitHint",
-    "ExplicitBoth",
-    "OptionalError",
-    "OptionalWarning",
-    "OptionalInfo",
-    "OptionalHint",
-    "OptionalBoth",
-    "DeclineBoth",
-    "Fallback",
-];
-fn registration(key: &str) -> String {
-    format!("expression:example:{key}:word:0")
-}
+mod child_queries;
+mod recovery;
 
 fn fixture() -> ParserHost {
+    fixture_with_provider("word.wasm")
+}
+
+fn fixture_with_provider(provider: &str) -> ParserHost {
     let source = change_control::catalog();
-    let mut syntaxes = source.syntaxes().to_vec();
-    let template = source
-        .expressions()
-        .find(|row| {
-            row.common
-                .element_class
-                .as_str()
-                .ends_with(".ExprRandomNumber")
-        })
-        .unwrap();
-    for (i, name) in CASES.into_iter().enumerate() {
-        let mut row = template.clone();
-        let c = &mut row.common;
-        c.addon.name = "Example".into();
-        c.element_class = ClassName(format!("example.probe.{name}"));
-        c.registration_order = source.expressions().count() + i;
-        c.definition_id = DefinitionId(format!("expression:example:{name}"));
-        c.registration_id = RegistrationId(registration(name));
-        c.patterns = vec![Pattern {
-            source: "probe <.+>".into(),
-            parsed: syntax_pattern_parser::syntax::parse("probe <.+>", source.plural_rules())
-                .unwrap(),
-        }];
-        let ty = ClassName("java.lang.Number".into());
-        row.return_type = Some(ty.clone());
-        row.return_type_state = ReturnTypeState::Static;
-        row.possible_return_types = vec![ty];
-        row.possible_return_types_state = PossibleReturnTypesState::Complete;
-        row.return_type_multiplicity = Some(Multiplicity::Single);
-        row.return_type_multiplicity_state = ResolutionState::Resolved;
-        row.return_type_multiplicity_source = None;
-        syntaxes.push(Syntax::Expression(row));
-    }
-    let catalog = Catalog::new(CatalogParts {
-        syntaxes,
-        converters: source.converters().to_vec(),
-        comparators: source.comparators().to_vec(),
-        event_values: source.event_values().to_vec(),
-        properties: source.properties().to_vec(),
-        operators: source.operators().to_vec(),
-        operations: source.operations().clone(),
-        differences: source.differences().to_vec(),
-        classes: source.classes().to_vec(),
-        aliases: source.aliases().clone(),
-        plural_rules: source.plural_rules().clone(),
-        language: source
-            .language_entries()
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-            .collect(),
-    })
-    .with_unchecked_source(source.source().unwrap().clone());
+    let catalog = probe::catalog(&source);
     let mut host = change_control::start(Arc::new(catalog));
     let dir = PathBuf::from(env::var_os("SKRIPT_GUEST_DIR").unwrap());
-    for file in ["word.wasm", "probe.wasm"] {
+    for file in [provider, "probe.wasm"] {
         host.load_addon(&fs::read(dir.join(file)).unwrap()).unwrap();
     }
     let report = host.registration_report("example.probe").unwrap();
@@ -102,10 +32,24 @@ struct Trial {
     parents: BTreeMap<String, u64>,
     observed: u64,
     visited: bool,
+    marks: [bool; 2],
+    changes: StateReadWriteSet,
     core: BTreeMap<String, u64>,
 }
 
 fn run(host: &mut ParserHost, revision: u64, key: &str, text: &str, fallback: bool) -> Trial {
+    attempt(host, revision, revision, key, text, fallback, false)
+}
+
+fn attempt(
+    host: &mut ParserHost,
+    revision: u64,
+    invocation_id: u64,
+    key: &str,
+    text: &str,
+    fallback: bool,
+    publish: bool,
+) -> Trial {
     let [core, words, parents] = std::array::from_fn(|index| {
         let probe = Probe::default();
         host.components[index].store.data_mut().catalog_measurement = Some(probe.clone());
@@ -115,6 +59,10 @@ fn run(host: &mut ParserHost, revision: u64, key: &str, text: &str, fallback: bo
     let tx = host
         .begin_parse("file:///workspace", &document_id, revision)
         .unwrap();
+    if key == "DropWord" {
+        tx.enable_read_observations().unwrap();
+        host.body_observing = true;
+    }
     let (range, root_registrations) = if key == "Direct" {
         let offset = text.find('5').unwrap();
         (ParserTextRange::new(offset, offset + 1), None)
@@ -126,10 +74,11 @@ fn run(host: &mut ParserHost, revision: u64, key: &str, text: &str, fallback: bo
         (ParserTextRange::new(0, text.len()), Some(ids))
     };
     let issued = host.next_parse_result_token;
+    let started = std::time::Instant::now();
     let result = host.parse_expression_in_parse(
         &tx,
         InvocationContext {
-            invocation_id: revision,
+            invocation_id,
             subscription_id: String::new(),
             document_id,
             document_revision: revision,
@@ -150,6 +99,19 @@ fn run(host: &mut ParserHost, revision: u64, key: &str, text: &str, fallback: bo
             ..Default::default()
         },
     );
+    let elapsed = started.elapsed();
+    if key == "DropWord" {
+        host.body_observing = false;
+        let observations = tx.observed_reads_from("example.probe");
+        eprintln!("declined parent read observations={observations}");
+        assert_eq!(observations, 3);
+    }
+    let changes = tx.read_write_set().unwrap();
+    eprintln!(
+        "overlay reads={} writes={:?}",
+        changes.reads.len(),
+        changes.writes
+    );
     let tokens = host.next_parse_result_token - issued;
     let mut state = tx.begin_invocation("example.word").unwrap();
     let visited = state
@@ -162,13 +124,53 @@ fn run(host: &mut ParserHost, revision: u64, key: &str, text: &str, fallback: bo
         .unwrap()
         .is_some();
     state.rollback();
-    tx.cancel().unwrap();
-    let words = words
-        .take_all()
-        .hooks
-        .values()
-        .map(|s| s.calls)
-        .sum::<u64>();
+    let mut state = tx.begin_invocation("example.probe").unwrap();
+    let marks = ["started", "visited"].map(|key| {
+        state
+            .get(
+                StateScope::Parse,
+                NamespaceVisibility::Private,
+                "parents",
+                key,
+            )
+            .unwrap()
+            .is_some()
+    });
+    state.rollback();
+    eprintln!("parent marks={marks:?}");
+    if publish {
+        let outside = || {
+            let other = host
+                .state_store
+                .begin_parse("file:///workspace", "file:///workspace/probe.sk", revision)
+                .unwrap();
+            let values = [("example.probe", "parents"), ("example.word", "words")].map(
+                |(owner, namespace)| {
+                    let mut reader = other.begin_invocation(owner).unwrap();
+                    let value = reader
+                        .get(
+                            StateScope::Document,
+                            NamespaceVisibility::Private,
+                            namespace,
+                            "accepted",
+                        )
+                        .unwrap();
+                    reader.rollback();
+                    value.is_some()
+                },
+            );
+            other.cancel().unwrap();
+            values
+        };
+        assert_eq!(outside(), [false, false]);
+        let committed = tx.commit().unwrap();
+        assert_eq!(committed.writes, 2);
+        assert_eq!(outside(), [true, true]);
+    } else {
+        tx.cancel().unwrap();
+    }
+    let provider = words.take_all();
+    let words = provider.hooks.values().map(|s| s.calls).sum::<u64>();
     let p = parents.take_all();
     let observed = p.imports[Operation::RegisteredHandlerMatches as usize].calls;
     let tally = |m: Measurement| {
@@ -177,6 +179,17 @@ fn run(host: &mut ParserHost, revision: u64, key: &str, text: &str, fallback: bo
             .map(|(id, s)| (id, s.calls))
             .collect::<BTreeMap<_, _>>()
     };
+    for (role, data) in [("parent", &p), ("provider", &provider)] {
+        let mut bytes = 0;
+        let mut fuel = 0;
+        let mut ns = 0;
+        for hook in data.hooks.values() {
+            bytes += hook.input_string_bytes;
+            fuel += hook.fuel_consumed;
+            ns += hook.wall_ns;
+        }
+        eprintln!("{key} {role} input={bytes} fuel={fuel} ns={ns} total={elapsed:?}");
+    }
     let parents = tally(p);
     let core = tally(core.take_all());
     print!(
@@ -218,6 +231,8 @@ fn run(host: &mut ParserHost, revision: u64, key: &str, text: &str, fallback: bo
         parents,
         observed,
         visited,
+        marks,
+        changes,
         core,
     }
 }

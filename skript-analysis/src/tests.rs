@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(feature = "test-child-responses")]
+mod child_responses;
+
 #[test]
 fn input_identity_includes_owner_environment_membership_and_source() {
     let mut revisions = Revisions::default();
@@ -26,17 +29,18 @@ fn guest_writes_are_private_to_each_host() {
     let core = std::fs::read(root.join("artifacts/core-library.wasm")).unwrap();
     let a = std::fs::read(root.join("artifacts/semantic-state-addon-a.wasm")).unwrap();
     let b = std::fs::read(root.join("artifacts/semantic-state-addon-b.wasm")).unwrap();
-    let create = |guests: &[&[u8]]| {
+    let create = |side: &str, guests: &[&[u8]]| {
         let snapshot = ssg::load_for_parsing(
             root.join("utilities/skript-repl/tests/data/current-multi-addon-2.15.4"),
         )
         .unwrap();
-        Session::new("file:///project", &core, snapshot, guests, vec![]).unwrap()
+        Session::new("file:///project", &core, snapshot, guests, vec![])
+            .unwrap_or_else(|error| panic!("{side} initialization: {error:?}"))
     };
-    let mut left = create(&[&a, &b]);
-    let mut right = create(&[&a, &b]);
+    let mut left = create("left", &[&a, &b]);
+    let mut right = create("right", &[&a, &b]);
     assert_eq!(left.environment, right.environment);
-    let reversed = create(&[&b, &a]);
+    let reversed = create("reversed", &[&b, &a]);
     assert_ne!(left.environment, reversed.environment);
     assert_eq!(left.environment.guests[0], reversed.environment.guests[1]);
 
@@ -106,44 +110,67 @@ fn guest_writes_are_private_to_each_host() {
         transaction.cancel().unwrap();
         result.map(|value| value.bytes)
     };
-    write(&mut left);
-    for (side, session) in [("left", &mut left), ("right", &mut right)] {
-        session
-            .open(ID, 7, "on load:\n    send 1 to console\n")
-            .unwrap();
-        let pending = session.compute(ID).unwrap();
-        let analysis = session.publish(pending).unwrap();
-        assert!(
-            analysis.accepted() && analysis.diagnostics().is_empty(),
-            "{side} initial parse: {:?}",
-            analysis.diagnostics()
-        );
+    // Never interpret a missing write as isolation if the guest did not finish.
+    let analyze = |session: &mut Session, stage: &str| {
+        let pending = session
+            .compute(ID)
+            .unwrap_or_else(|error| panic!("{stage} compute: {error:?}"));
+        let analysis = session
+            .publish(pending)
+            .unwrap_or_else(|| panic!("{stage} publication rejected"));
+        let parsed = analysis.parsed();
         let revision = session.native_revision;
-        let writes = analysis.parsed().state.writes;
+        let writes = parsed.state.writes;
         let calls = analysis.syntax_calls().to_vec();
+        eprintln!(
+            "{stage}: accepted={} diagnostics={} revision={revision} writes={writes} calls={}",
+            analysis.accepted(),
+            analysis.diagnostics().len(),
+            calls.len()
+        );
+        assert!(
+            analysis.accepted()
+                && analysis.diagnostics().is_empty()
+                && parsed.fault_regions.is_empty()
+                && parsed.component_failures.is_empty(),
+            "{stage}: status={:?} diagnostics={:?} faults={:?} failures={:?}",
+            parsed.execution_status,
+            analysis.diagnostics(),
+            parsed.fault_regions,
+            parsed.component_failures
+        );
         for _ in 0..3 {
             let _ = analysis.suggestions_at(16, false).unwrap();
             let _ = analysis.hover_at(18);
             let _ = analysis.references_at(18, true);
             let _ = analysis.definitions_at(18);
         }
-        assert_eq!(session.native_revision, revision);
-        assert_eq!(analysis.parsed().state.writes, writes);
-        assert_eq!(analysis.syntax_calls(), calls);
-        assert!(session.is_current(&analysis));
+        assert_eq!(session.native_revision, revision, "{stage}");
+        assert_eq!(analysis.parsed().state.writes, writes, "{stage}");
+        assert_eq!(analysis.syntax_calls(), calls, "{stage}");
+        assert!(session.is_current(&analysis), "{stage}");
+    };
+    write(&mut left);
+    for (stage, session) in [("left initial", &mut left), ("right initial", &mut right)] {
+        session
+            .open(ID, 7, "on load:\n    send 1 to console\n")
+            .unwrap();
+        analyze(session, stage);
     }
-    assert_eq!(read(&mut left), Some(b"accepted".to_vec()));
-    assert_eq!(read(&mut right), None);
+    assert_eq!(read(&mut left), Some(b"accepted".to_vec()), "left initial");
+    assert_eq!(read(&mut right), None, "right initial");
     write(&mut right);
-    let pending = right.compute(ID).unwrap();
-    let result = right.publish(pending).unwrap();
-    assert!(
-        result.accepted() && result.diagnostics().is_empty(),
-        "right recompute: {:?}",
-        result.diagnostics()
+    analyze(&mut right, "right recompute");
+    assert_eq!(
+        read(&mut right),
+        Some(b"accepted".to_vec()),
+        "right recompute"
     );
-    assert_eq!(read(&mut right), Some(b"accepted".to_vec()));
     left.close(ID).unwrap();
-    assert_eq!(read(&mut left), None);
-    assert_eq!(read(&mut right), Some(b"accepted".to_vec()));
+    assert_eq!(read(&mut left), None, "left closed");
+    assert_eq!(
+        read(&mut right),
+        Some(b"accepted".to_vec()),
+        "right retained"
+    );
 }
