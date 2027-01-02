@@ -257,3 +257,48 @@ fn rolls_back_dynamic_registrations_when_a_prepass_rejects() {
     );
     transaction.cancel().unwrap();
 }
+
+#[test]
+fn prepass_queries_commit_dynamic_syntax_only_on_acceptance() {
+    let mut host = configured_host(catalog());
+    host.load_addon(DYNAMIC_SYNTAX_ADDON).unwrap();
+    let initial = host
+        .begin_parse("file:///workspace", "file:///base.sk", 1)
+        .unwrap();
+    let before = host.dynamic_syntax_snapshot(&initial).unwrap();
+    initial.cancel().unwrap();
+    for (revision, text) in [(1, "5 reject"), (2, "5 keep"), (3, "5 trap")] {
+        let id = format!("file:///query-{revision}.sk");
+        let tx = host
+            .begin_parse("file:///workspace", &id, revision)
+            .unwrap();
+        let result = host
+            .dispatch_in_parse(&tx, document_request_with_text(&id, revision, text))
+            .unwrap();
+        let key = DynamicSyntaxId::new(COMPONENT_ID, "prepass-effect");
+        let after = host.dynamic_syntax_snapshot(&tx).unwrap();
+        assert!(!before.definitions.contains_key(&key));
+        let accepted = text == "5 keep";
+        assert_eq!(after.definitions.contains_key(&key), accepted);
+        assert_eq!(
+            after.definitions.len(),
+            before.definitions.len() + usize::from(accepted)
+        );
+        assert_eq!(result.fault.is_some(), text == "5 trap", "{result:?}");
+        assert_eq!(
+            matches!(result.decision, HookDecision::Reject(_)),
+            text == "5 reject"
+        );
+        if text != "5 trap" {
+            assert_eq!(
+                result
+                    .calls
+                    .iter()
+                    .filter(|call| call.component_id == COMPONENT_ID)
+                    .count(),
+                2
+            );
+        }
+        tx.cancel().unwrap();
+    }
+}

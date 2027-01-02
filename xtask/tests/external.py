@@ -169,9 +169,24 @@ def named_guest(guest, tool, out, renamed):
 def registered_guests(guest, tool, out):
     fixtures = Path(__file__).parent / "fixtures"
     shutil.copy2(fixtures / "diagnostics.rs", guest / "src")
-    for name in ("probe", "word"):
+    def enable(source, name):
+        flag = f"const {name}: bool = "
+        assert source.count(flag + "false") == 1
+        return source.replace(flag + "false", flag + "true")
+
+    for name in ("probe", "word", "deadline"):
         source = (fixtures / f"{name}.rs").read_text(encoding="utf-8")
-        build(guest, source, tool, out / f"{name}.wasm")
+        if name == "deadline":
+            build(guest, source, tool, out / "fault.wasm")
+            flag = "const MISS_DEADLINE: bool = "
+            assert source.count(flag + "true") == 1
+            healthy = source.replace(flag + "true", flag + "false")
+            build(guest, healthy, tool, out / "healthy.wasm")
+            build(guest, enable(healthy, "CHECK_OPERAND"), tool, out / "query.wasm")
+        else:
+            build(guest, source, tool, out / f"{name}.wasm")
+            if name == "word":
+                build(guest, enable(source, "RESTART_SAFE"), tool, out / "word-restart.wasm")
     snapshot = Path(__file__).resolve().parents[2] / "parser-wasm/tests/data/type-parser-versions/skript-2.15.4"
     run(guest, tool, "generate-probe-inputs", snapshot, guest / "src")
     template = (fixtures / "route.rs").read_text(encoding="utf-8")

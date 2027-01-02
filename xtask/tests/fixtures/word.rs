@@ -4,8 +4,13 @@ use sdk::bindings::exports::nlaocs::skript_parser_addon::{
 };
 use sdk::bindings::nlaocs::skript_parser_addon::state_store;
 use sdk::wit::*;
+use std::sync::atomic::{AtomicU64, Ordering};
 mod diagnostics;
 struct Word;
+
+const RESTART_SAFE: bool = false;
+// Only the replay test retains a token. It never participates in resumption.
+static SPENT_TOKEN: AtomicU64 = AtomicU64::new(0);
 
 fn invalid(message: &str) -> AddonError {
     AddonError {
@@ -29,12 +34,14 @@ impl addon::Guest for Word {
                 sdk::CAPABILITY_ADDITIONAL_PARSE,
                 sdk::CAPABILITY_STATE_STORE,
             ]
+            .into_iter()
+            .chain(RESTART_SAFE.then_some(sdk::CAPABILITY_EPOCH_CANCELLATION_RESTART_SAFE))
             .map(|id| CapabilityRequirement {
                 id: id.into(),
                 minimum_version: 1,
                 required: true,
             })
-            .into(),
+            .collect(),
             state_namespaces: vec![StateNamespaceDeclaration {
                 name: "words".into(),
                 visibility: StateNamespaceVisibility::Private,
@@ -43,24 +50,27 @@ impl addon::Guest for Word {
                 readers: vec![],
                 writers: vec![],
             }],
-            subscriptions: vec![HookSubscription {
-                id: "word".into(),
-                phase: HookPhase::Parser,
-                priority: 0,
-                target: HookTarget::Parser("fixture.word".into()),
-                mode: HookMode::Override,
-                capability_id: sdk::CAPABILITY_ADDITIONAL_PARSE.into(),
-                selector: HookSelector {
-                    pattern_index: None,
-                    pattern_source: None,
-                    mark: None,
-                    tags: vec![],
-                    captures: vec![],
-                    return_type: None,
-                    multiplicity: None,
-                    metadata: vec![],
-                },
-            }],
+            subscriptions: [("word", "fixture.word"), ("relay", "fixture.relay")]
+                .into_iter()
+                .map(|(id, parser)| HookSubscription {
+                    id: id.into(),
+                    phase: HookPhase::Parser,
+                    priority: 0,
+                    target: HookTarget::Parser(parser.into()),
+                    mode: HookMode::Override,
+                    capability_id: sdk::CAPABILITY_ADDITIONAL_PARSE.into(),
+                    selector: HookSelector {
+                        pattern_index: None,
+                        pattern_source: None,
+                        mark: None,
+                        tags: vec![],
+                        captures: vec![],
+                        return_type: None,
+                        multiplicity: None,
+                        metadata: vec![],
+                    },
+                })
+                .collect(),
             catalog_annotations: vec![],
             binding_plan: None,
             registered_syntax_handlers: vec![],
@@ -100,20 +110,6 @@ impl hooks::Guest for Word {
         let HookPayload::Parser(request) = input.payload else {
             return Err(invalid("expected a parser request"));
         };
-        if input.context.syntax_context != 7
-            || request.parser_id != "fixture.word"
-            || !request.expected_types.is_empty()
-            || !request.options.iter().any(|o| {
-                o.key == "fixture/key" && o.value == "unchanged" && o.owner_component_id.is_none()
-            })
-            || request.span.virtual_range.start != 6
-            || request.span.virtual_range.end != 6 + request.input.len() as u64
-            || request.span.origins.len() != 1
-            || request.span.origins[0].original_range.start != request.span.virtual_range.start
-            || request.span.origins[0].original_range.end != request.span.virtual_range.end
-        {
-            return Err(invalid("wrong context or request geometry"));
-        }
         let policy = request
             .options
             .iter()
@@ -121,6 +117,22 @@ impl hooks::Guest for Word {
             .ok_or_else(|| invalid("missing policy"))?
             .value
             .as_str();
+        let start = if policy == "right" { 10 } else { 6 };
+        if input.context.syntax_context != 7
+            || !(request.parser_id == "fixture.word"
+                || (policy == "indirect" && request.parser_id == "fixture.relay"))
+            || !request.expected_types.is_empty()
+            || !request.options.iter().any(|o| {
+                o.key == "fixture/key" && o.value == "unchanged" && o.owner_component_id.is_none()
+            })
+            || request.span.virtual_range.start != start
+            || request.span.virtual_range.end != start + request.input.len() as u64
+            || request.span.origins.len() != 1
+            || request.span.origins[0].original_range.start != request.span.virtual_range.start
+            || request.span.origins[0].original_range.end != request.span.virtual_range.end
+        {
+            return Err(invalid("wrong context or request geometry"));
+        }
         let mut effects = HookEffects {
             diagnostics: vec![],
             context_updates: vec![],
@@ -143,12 +155,12 @@ impl hooks::Guest for Word {
             nodes: vec![],
             diagnostics: vec![],
         };
-        if request.input == "tok7" {
+        if policy == "left" || policy == "both" {
             state_store::put(
-                StateScope::Parse,
+                StateScope::Document,
                 StateNamespaceVisibility::Private,
                 "words",
-                "visited",
+                if policy == "left" { "left" } else { "accepted" },
                 &StateValue {
                     schema_id: "example.word.mark".into(),
                     encoding: StateEncoding::Json,
@@ -156,6 +168,65 @@ impl hooks::Guest for Word {
                 },
             )
             .map_err(|e| invalid(&e.message))?;
+        }
+        if matches!(policy, "cycle" | "indirect") {
+            if input.parse_results.is_empty() {
+                let mut next = request.clone();
+                if policy == "indirect" {
+                    next.parser_id = if request.parser_id == "fixture.word" {
+                        "fixture.relay"
+                    } else {
+                        "fixture.word"
+                    }
+                    .into();
+                }
+                effects.parse_requests.push(next);
+                return Ok(HookOutput {
+                    decision: HookDecision::ContinueProcessing,
+                    replacement: None,
+                    effects,
+                });
+            }
+            let [answer] = input.parse_results.as_slice() else {
+                return Err(invalid("expected one recursive answer"));
+            };
+            if answer.status != ParseResultStatus::Failed
+                || answer.host_token == 0
+                || !matches!(answer.diagnostics.as_slice(), [d] if d.code == "parser.request-cycle")
+            {
+                return Err(invalid("missing cycle reason"));
+            }
+            SPENT_TOKEN.store(answer.host_token, Ordering::Relaxed);
+            result.diagnostics = answer.diagnostics.clone();
+        } else if request.input == "tok7" || (request.input == "yes" && policy == "left") {
+            if policy != "left" {
+                state_store::put(
+                    StateScope::Parse,
+                    StateNamespaceVisibility::Private,
+                    "words",
+                    "visited",
+                    &StateValue {
+                        schema_id: "example.word.mark".into(),
+                        encoding: StateEncoding::Json,
+                        bytes: b"true".to_vec(),
+                    },
+                )
+                .map_err(|e| invalid(&e.message))?;
+                if RESTART_SAFE && input.context.document_revision == 1 {
+                    loop {
+                        core::hint::spin_loop();
+                    }
+                }
+            }
+            if policy == "trap" {
+                panic!("word fault after a staged write");
+            }
+            if policy == "replay" {
+                result.host_token = SPENT_TOKEN.swap(0, Ordering::Relaxed);
+                if result.host_token == 0 {
+                    return Err(invalid("replay needs a previous recursive request"));
+                }
+            }
             result.status = ParseResultStatus::Success;
             result.roots.push(0);
             result.nodes.push(ParseResultNode {
@@ -190,7 +261,16 @@ impl hooks::Guest for Word {
                     metadata: vec![],
                 }),
             });
-            if policy == "both" {
+            if policy == "right" {
+                result.diagnostics.push(Diagnostic {
+                    code: "word.right".into(),
+                    message: "check right operand".into(),
+                    severity: DiagnosticSeverity::Warning,
+                    span: request.span.clone(),
+                    related: vec![],
+                });
+            }
+            if matches!(policy, "both" | "replay") {
                 result.diagnostics.push(Diagnostic {
                     code: "word.notice".into(),
                     message: "check the token".into(),
@@ -200,7 +280,7 @@ impl hooks::Guest for Word {
                 });
             }
             let root = &mut result.nodes[0];
-            if matches!(policy, "info" | "both") {
+            if matches!(policy, "info" | "both" | "replay") {
                 root.diagnostics.push(Diagnostic {
                     code: "word.info".into(),
                     message: "token recognized".into(),
@@ -209,7 +289,7 @@ impl hooks::Guest for Word {
                     related: vec![related("digit", 9, 10)],
                 });
             }
-            if matches!(policy, "hint" | "both") {
+            if matches!(policy, "hint" | "both" | "replay") {
                 root.diagnostics.push(Diagnostic {
                     code: "word.hint".into(),
                     message: "inspect the prefix".into(),
@@ -237,7 +317,7 @@ impl hooks::Guest for Word {
             "warning" => Some(r#""word.mismatch" "expected a known word" Warning 6..9[Exact 6..9 None] => "last" 8..9[Exact 8..9 None]"#.to_owned()),
             "info" => Some(r#""word.info" "token recognized" Information 6..10[Exact 6..10 None] => "digit" 9..10[Exact 9..10 None]"#.to_owned()),
             "hint" => Some(r#""word.hint" "inspect the prefix" Hint 6..10[Exact 6..10 None] => "prefix" 6..9[Exact 6..9 None]"#.to_owned()),
-            "both" => Some(diagnostics::combined()),
+            "both" | "replay" => Some(diagnostics::combined()),
             _ => None,
         };
         if let Some(expected) = expected {

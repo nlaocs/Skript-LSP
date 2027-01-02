@@ -51,14 +51,29 @@ fn empty_selector() -> HookSelector {
 }
 
 impl crate::exports::nlaocs::skript_parser_addon::semantic_transfer::Guest for DynamicSyntaxAddon {
-    fn evaluate(_:crate::exports::nlaocs::skript_parser_addon::semantic_transfer::Request)
-        ->Result<Option<crate::exports::nlaocs::skript_parser_addon::semantic_transfer::Output>,crate::nlaocs::skript_parser_addon::types::AddonError> {Ok(None)}
+    fn evaluate(
+        _: crate::exports::nlaocs::skript_parser_addon::semantic_transfer::Request,
+    ) -> Result<
+        Option<crate::exports::nlaocs::skript_parser_addon::semantic_transfer::Output>,
+        crate::nlaocs::skript_parser_addon::types::AddonError,
+    > {
+        Ok(None)
+    }
 }
 
 impl addon::Guest for DynamicSyntaxAddon {
-    fn prepare_source_step(context: crate::nlaocs::skript_parser_addon::types::SourcePreparationContext)
-        -> Result<crate::nlaocs::skript_parser_addon::types::SourcePreparationStatus, crate::nlaocs::skript_parser_addon::types::AddonError> {
-        let _ = context; Ok(crate::nlaocs::skript_parser_addon::types::SourcePreparationStatus::Ready("unused".into()))
+    fn prepare_source_step(
+        context: crate::nlaocs::skript_parser_addon::types::SourcePreparationContext,
+    ) -> Result<
+        crate::nlaocs::skript_parser_addon::types::SourcePreparationStatus,
+        crate::nlaocs::skript_parser_addon::types::AddonError,
+    > {
+        let _ = context;
+        Ok(
+            crate::nlaocs::skript_parser_addon::types::SourcePreparationStatus::Ready(
+                "unused".into(),
+            ),
+        )
     }
 
     fn manifest() -> ComponentManifest {
@@ -226,48 +241,88 @@ impl hooks::Guest for DynamicSyntaxAddon {
             ));
         }
 
+        if let HookPayload::Document(document) = &input.payload
+            && matches!(document.text.as_str(), "5 keep" | "5 reject" | "5 trap")
+        {
+            return skript_addon_sdk::analysis::run(input, start_query, &[finish_query]);
+        }
         let reject = matches!(
             &input.payload,
             HookPayload::Document(document) if document.text == "reject"
         );
-        let _ = dynamic_syntax_registry::remove("prepass-effect");
-        dynamic_syntax_registry::register(&DynamicSyntaxDefinition {
-            local_id: "prepass-effect".to_owned(),
-            kind: SyntaxKind::Effect,
-            patterns: vec!["dummy prepass %string%".to_owned()],
-            priority: -10,
-            before: Vec::new(),
-            after: vec![DynamicSyntaxReference::Dynamic(DynamicSyntaxId {
-                component_id: None,
-                local_id: "initial-effect".to_owned(),
-            })],
-            return_type: None,
-            return_multiplicity: None,
-            structure_node_type: None,
-            structure_body_mode: None,
-            entry_validator: None,
-            handler: "dynamic.prepass-effect".to_owned(),
-            metadata: Vec::new(),
-        })
-        .map_err(|error| {
-            addon_error(
-                AddonErrorKind::Internal,
-                format!("dynamic prepass registration failed: {}", error.message),
-            )
-        })?;
+        register_prepass()?;
+        Ok(prepass_output(reject))
+    }
+}
 
-        Ok(HookOutput {
-            decision: if reject {
-                HookDecision::Reject(Rejection {
-                    reason: "fixture requested rollback".to_owned(),
-                    diagnostics: Vec::new(),
-                })
-            } else {
-                HookDecision::ContinueProcessing
-            },
-            replacement: None,
-            effects: empty_effects(),
-        })
+use skript_addon_sdk::analysis::{Resume, Start, Step};
+use skript_addon_sdk::wit::{MappedSpan, OriginKind, ParseResultStatus, SourceOrigin, TextRange};
+
+fn start_query(start: Start<'_>) -> Result<Step, AddonError> {
+    register_prepass()?;
+    let range = TextRange { start: 0, end: 1 };
+    let span = MappedSpan {
+        virtual_range: range,
+        origins: vec![SourceOrigin {
+            original_range: range,
+            kind: OriginKind::Exact,
+            expansion: None,
+        }],
+    };
+    Ok(start.query("host.expression", "5", span, vec![]))
+}
+
+fn finish_query(stage: Resume<'_>) -> Result<Step, AddonError> {
+    assert_eq!(stage.child().status, ParseResultStatus::Success);
+    let HookPayload::Document(document) = &stage.input().payload else {
+        unreachable!()
+    };
+    assert_ne!(document.text, "5 trap");
+    Ok(Step::finish(prepass_output(document.text == "5 reject")))
+}
+
+fn register_prepass() -> Result<(), AddonError> {
+    let _ = dynamic_syntax_registry::remove("prepass-effect");
+    dynamic_syntax_registry::register(&DynamicSyntaxDefinition {
+        local_id: "prepass-effect".to_owned(),
+        kind: SyntaxKind::Effect,
+        patterns: vec!["dummy prepass %string%".to_owned()],
+        priority: -10,
+        before: Vec::new(),
+        after: vec![DynamicSyntaxReference::Dynamic(DynamicSyntaxId {
+            component_id: None,
+            local_id: "initial-effect".to_owned(),
+        })],
+        return_type: None,
+        return_multiplicity: None,
+        structure_node_type: None,
+        structure_body_mode: None,
+        entry_validator: None,
+        handler: "dynamic.prepass-effect".to_owned(),
+        metadata: Vec::new(),
+    })
+    .map_err(|error| {
+        addon_error(
+            AddonErrorKind::Internal,
+            format!("dynamic prepass registration failed: {}", error.message),
+        )
+    })?;
+
+    Ok(())
+}
+
+fn prepass_output(reject: bool) -> HookOutput {
+    HookOutput {
+        decision: if reject {
+            HookDecision::Reject(Rejection {
+                reason: "fixture requested rollback".to_owned(),
+                diagnostics: Vec::new(),
+            })
+        } else {
+            HookDecision::ContinueProcessing
+        },
+        replacement: None,
+        effects: empty_effects(),
     }
 }
 
