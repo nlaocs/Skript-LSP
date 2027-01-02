@@ -71,9 +71,9 @@ mod structure_entry_plans;
 
 pub use ast_macro::{AstMacroCall, AstMacroRequest, AstMacroResult};
 pub use document::{
-    DependencyUnavailableKind, DependencyUnavailableRegion, DocumentCancellationToken, DocumentExecutionStatus,
-    DocumentCommit, DocumentParseError, DocumentParseRequest, DocumentParseResult, DocumentParseStage,
-    DocumentParserConfig, ExtensionFaultRegion,
+    DependencyUnavailableKind, DependencyUnavailableRegion, DocumentCancellationToken,
+    DocumentCommit, DocumentExecutionStatus, DocumentParseError, DocumentParseRequest,
+    DocumentParseResult, DocumentParseStage, DocumentParserConfig, ExtensionFaultRegion,
 };
 
 use std::{
