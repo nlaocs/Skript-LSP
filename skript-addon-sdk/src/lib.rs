@@ -21,6 +21,8 @@ pub mod bindings {
 #[cfg(feature = "guest")]
 mod guest;
 #[cfg(feature = "guest")]
+pub mod analysis;
+#[cfg(feature = "guest")]
 pub mod inputs;
 #[cfg(feature = "guest")]
 mod registration;
