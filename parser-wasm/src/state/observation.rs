@@ -436,6 +436,7 @@ impl InvocationTransaction {
         }
         self.reads.extend(certificate.reads.iter().cloned());
         for observation in &certificate.observations {
+            parse.retain_read(&mut store, &observation.key)?;
             parse.observations.read(
                 &observation.component,
                 observation.key.clone(),

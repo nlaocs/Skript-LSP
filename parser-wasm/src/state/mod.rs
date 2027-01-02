@@ -608,6 +608,7 @@ impl StateStore {
                 writes: Arc::default(),
                 read_write_set: Arc::default(),
                 base_revisions: Arc::default(),
+                read_revisions: BTreeMap::new(),
                 current_revisions: Arc::default(),
                 overlay_revision: 0,
                 next_overlay_revision: 1,
@@ -671,6 +672,9 @@ struct ParseTransactionInner {
     writes: Arc<BTreeMap<Address, Option<StateValue>>>,
     read_write_set: Arc<StateReadWriteSet>,
     base_revisions: Arc<BTreeMap<RevisionKey, u64>>,
+    // A rejected candidate can decide which alternative wins. Its first
+    // committed input revisions belong to the parse, never to a savepoint.
+    read_revisions: BTreeMap<RevisionKey, u64>,
     current_revisions: Arc<BTreeMap<RevisionKey, u64>>,
     overlay_revision: u64,
     // Not rolled back: different speculative writes must not share memo keys.
@@ -735,6 +739,29 @@ impl ParseTransactionInner {
         } else {
             Ok(())
         }
+    }
+
+    /// Keep validation independent of optional observation logs and of the
+    /// winning branch's public read set. Never compare an overlay counter
+    /// (which advances on our own writes) with a committed revision.
+    fn retain_read(
+        &mut self,
+        store: &mut StateStoreInner,
+        key: &RevisionKey,
+    ) -> Result<(), StateError> {
+        if matches!(key.scope, StateScope::Invocation | StateScope::Parse)
+            || self.read_revisions.contains_key(key)
+        {
+            return Ok(());
+        }
+        let revision = match self.base_revisions.get(key) {
+            Some(&base) => base,
+            // Replaying a certificate may validate a losing read without
+            // installing that namespace in the winning branch.
+            None => store.committed_revision(&self.project_uri, &self.document_id, key)?,
+        };
+        self.read_revisions.insert(key.clone(), revision);
+        Ok(())
     }
 
     fn revision(
@@ -912,7 +939,11 @@ impl ParseTransaction {
                 latest,
             });
         }
-        for (key, expected) in parse.base_revisions.iter() {
+        for (key, expected) in parse
+            .read_revisions
+            .iter()
+            .chain(parse.base_revisions.iter())
+        {
             if matches!(key.scope, StateScope::Invocation | StateScope::Parse) {
                 continue;
             }
@@ -1017,6 +1048,12 @@ pub struct InvocationTransaction {
     observed_revisions: BTreeMap<RevisionKey, u64>,
 }
 
+enum Access {
+    Read,
+    Put,
+    Delete,
+}
+
 impl InvocationTransaction {
     /// Reads one value through the invocation overlay and records the dependency.
     pub fn get(
@@ -1029,7 +1066,7 @@ impl InvocationTransaction {
         let result = (|| {
             validate_key(key, self.quotas()?.max_key_bytes)?;
             let (namespace_key, _, values, revision) =
-                self.materialize(scope, visibility, namespace, false)?;
+                self.materialize(scope, visibility, namespace, Access::Read)?;
             let address = Address {
                 scope,
                 namespace: namespace_key.clone(),
@@ -1073,7 +1110,7 @@ impl InvocationTransaction {
                 });
             }
             let (namespace_key, _, values, revision) =
-                self.materialize(scope, visibility, namespace, false)?;
+                self.materialize(scope, visibility, namespace, Access::Read)?;
             self.observed_revisions.insert(
                 RevisionKey {
                     scope,
@@ -1334,8 +1371,13 @@ impl InvocationTransaction {
                 ),
             });
         }
+        let access = if replacement.is_some() {
+            Access::Put
+        } else {
+            Access::Delete
+        };
         let (namespace_key, record, mut values, revision) =
-            self.materialize(scope, visibility, namespace, true)?;
+            self.materialize(scope, visibility, namespace, access)?;
         if let Some(value) = replacement.as_ref()
             && value.schema_id != record.declaration.schema_id
         {
@@ -1378,7 +1420,7 @@ impl InvocationTransaction {
         scope: StateScope,
         visibility: NamespaceVisibility,
         namespace: &str,
-        write: bool,
+        access: Access,
     ) -> Result<
         (
             NamespaceKey,
@@ -1395,6 +1437,7 @@ impl InvocationTransaction {
         parse.ensure_open()?;
         let store_handle = parse.store.clone();
         let mut store = store_handle.lock()?;
+        let write = !matches!(access, Access::Read);
         let (namespace_key, record) =
             store
                 .namespaces
@@ -1423,6 +1466,10 @@ impl InvocationTransaction {
             if address.scope == scope && address.namespace == namespace_key {
                 apply_overlay(&mut values, &address.key, value);
             }
+        }
+        // Delete reports prior existence. A blind put reveals no value.
+        if !matches!(access, Access::Put) {
+            parse.retain_read(&mut store, &revision_key)?;
         }
         if self.track_reads && !write {
             parse

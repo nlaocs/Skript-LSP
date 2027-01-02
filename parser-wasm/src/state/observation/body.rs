@@ -358,6 +358,7 @@ impl ParseTransaction {
         // Preserve rejected/negative observations for an enclosing certified
         // scope, without adopting their speculative read/write dependencies.
         for observation in &certificate.observations {
+            parse.retain_read(&mut store, &observation.key)?;
             parse.observations.read(
                 &observation.component, observation.key.clone(), &observation.values,
             );

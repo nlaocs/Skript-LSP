@@ -104,3 +104,127 @@ fn selection_depends_on_child_reads_even_after_rollback() {
     }
     assert!(mismatches.is_empty(), "{mismatches:?}");
 }
+
+fn update_project(store: &StateStore) {
+    let b = store.begin_parse(PROJECT, B, 1).unwrap();
+    put(&b, StateScope::Project, 1);
+    b.commit().unwrap();
+}
+
+fn assert_conflict(a: &ParseTransaction) {
+    assert!(
+        matches!(a.commit(), Err(StateError::TransactionConflict { namespace }) if namespace == "flags")
+    );
+}
+
+#[test]
+fn nested_rollback_and_reread_do_not_refresh_the_initial_decision() {
+    let store = store();
+    let a = store.begin_parse(PROJECT, A, 1).unwrap();
+    let outer = a.savepoint().unwrap();
+    let child = a.savepoint().unwrap();
+    assert_eq!(flag(&a, false), 0);
+    let delta = a.defer_since(&child).unwrap();
+    assert!(a.apply_delta(&delta).unwrap());
+    a.rollback_to(&outer).unwrap();
+    assert!(a.read_write_set().unwrap().reads.is_empty());
+    update_project(&store);
+    assert_eq!(flag(&a, false), 1);
+    assert_conflict(&a);
+}
+
+#[test]
+fn local_overlay_revisions_are_not_committed_input_versions() {
+    let store = store();
+    let a = store.begin_parse(PROJECT, A, 1).unwrap();
+    put(&a, StateScope::Project, 7);
+    let checkpoint = a.savepoint().unwrap();
+    put(&a, StateScope::Project, 8);
+    assert_eq!(flag(&a, false), 8);
+    a.rollback_to(&checkpoint).unwrap();
+    assert_eq!(flag(&a, false), 7);
+    a.commit().unwrap();
+    assert_eq!(flag(&store.begin_parse(PROJECT, B, 1).unwrap(), false), 7);
+}
+
+#[test]
+fn only_operations_that_reveal_state_survive_discard() {
+    for operation in ["put", "delete", "scan"] {
+        let store = store();
+        let a = store.begin_parse(PROJECT, A, 1).unwrap();
+        let start = a.savepoint().unwrap();
+        let mut call = a.begin_invocation(GUEST).unwrap();
+        match operation {
+            "put" => call
+                .put(
+                    StateScope::Project,
+                    PRIVATE,
+                    "flags",
+                    "key",
+                    StateValue::new("test.flags", StateEncoding::Raw, vec![7]),
+                )
+                .unwrap(),
+            "delete" => assert!(
+                !call
+                    .delete(StateScope::Project, PRIVATE, "flags", "key")
+                    .unwrap()
+            ),
+            "scan" => assert!(
+                call.scan_prefix(StateScope::Project, PRIVATE, "flags", "k", 1)
+                    .unwrap()
+                    .is_empty()
+            ),
+            _ => unreachable!(),
+        }
+        call.commit().unwrap();
+        a.rollback_to(&start).unwrap();
+        update_project(&store);
+        if operation == "put" {
+            assert_eq!(a.commit().unwrap().writes, 0);
+        } else {
+            assert_conflict(&a);
+        }
+    }
+}
+
+#[test]
+fn replayed_losing_reads_validate_without_becoming_adopted_reads() {
+    let initial = store();
+    let first = initial.begin_parse(PROJECT, A, 1).unwrap();
+    first.enable_read_observations().unwrap();
+    let body = first.body_observation_checkpoint().unwrap();
+    let branch = first.savepoint().unwrap();
+    let before = first.observation_checkpoint().unwrap();
+    let mut child = first.begin_invocation(GUEST).unwrap();
+    child.observe_reads();
+    assert!(
+        child
+            .get(StateScope::Project, PRIVATE, "flags", "key")
+            .unwrap()
+            .is_none()
+    );
+    let invocation = child.read_certificate(&before).unwrap().unwrap();
+    child.rollback();
+    first.rollback_to(&branch).unwrap();
+    let body = first.body_read_certificate(&body).unwrap().unwrap();
+    first.cancel().unwrap();
+
+    for replay_body in [false, true] {
+        let store = store();
+        let a = store.begin_parse(PROJECT, A, 1).unwrap();
+        a.enable_read_observations().unwrap();
+        let start = a.savepoint().unwrap();
+        if replay_body {
+            assert!(a.replay_body_read_certificate(&body).unwrap());
+        } else {
+            let mut replay = a.begin_invocation(GUEST).unwrap();
+            replay.observe_reads();
+            assert!(replay.replay_read_certificate(&invocation).unwrap());
+            replay.rollback();
+        }
+        a.rollback_to(&start).unwrap();
+        assert_eq!(a.read_write_set().unwrap(), StateReadWriteSet::default());
+        update_project(&store);
+        assert_conflict(&a);
+    }
+}
