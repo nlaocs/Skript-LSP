@@ -174,6 +174,9 @@ def registered_guests(guest, tool, out):
         assert source.count(flag + "false") == 1
         return source.replace(flag + "false", flag + "true")
 
+    selection = (fixtures / "selection.rs").read_text(encoding="utf-8")
+    build(guest, selection, tool, out / "selection.wasm")
+    build(guest, enable(selection, "PROVIDER"), tool, out / "flags.wasm")
     for name in ("probe", "word", "deadline"):
         source = (fixtures / f"{name}.rs").read_text(encoding="utf-8")
         if name == "deadline":

@@ -1,5 +1,7 @@
 //! Separate the host doing work from its owner only while simulating a
 //! generation change. Production sessions serialize access with &mut self.
+mod selection;
+
 use super::*;
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 

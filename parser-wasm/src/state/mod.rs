@@ -4,6 +4,8 @@
 //! commit only after the current document revision completes, with scoped namespaces and quotas.
 #![allow(missing_docs)] // WIT transport fields are documented as aggregate contracts.
 
+#[cfg(test)]
+mod conflicts;
 mod observation;
 mod persistent;
 pub(crate) use observation::{BodyObservationCheckpoint, BodyReadCertificate, StateObservationCheckpoint, StateReadCertificate};
