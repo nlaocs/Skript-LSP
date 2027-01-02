@@ -53,6 +53,7 @@ pub enum Error {
 struct Document {
     opening: u64,
     source_revision: u64,
+    host_revision: Option<u64>,
     version: i32,
     source: Arc<str>,
     active: Option<Revision>,
@@ -70,6 +71,7 @@ pub struct Session {
     // Dropped after the host closes its database handles.
     storage: tempfile::TempDir,
     revisions: Revisions,
+    generation: parser_wasm::DocumentCancellationToken,
     documents: BTreeMap<String, Document>,
     native_revision: u64,
 }
@@ -186,7 +188,7 @@ pub struct Definition {
 }
 
 /// Computation and publication can be scheduled independently.
-pub struct Pending(Analysis);
+pub struct Pending(Analysis, parser_wasm::host::DocumentCommit);
 
 /// Keeps a caller's validated edit private until the final freshness check.
 pub struct Proposal<T> {
@@ -264,6 +266,7 @@ impl Session {
             host,
             storage,
             revisions: Revisions::default(),
+            generation: parser_wasm::DocumentCancellationToken::new(),
             documents: BTreeMap::new(),
             native_revision: 0,
         })
@@ -299,7 +302,11 @@ impl Session {
     }
 
     fn invalidate(&mut self) {
+        // Invalidate suspended work as well as completed snapshots. An edit
+        // to a dependency or replacement of the environment counts too.
+        std::mem::take(&mut self.generation).cancel();
         for document in self.documents.values_mut() {
+            document.host_revision = None;
             document.active = None;
             document.published = None;
         }
@@ -330,6 +337,7 @@ impl Session {
             Document {
                 opening,
                 source_revision: opening,
+                host_revision: None,
                 version,
                 source: source.into(),
                 active: None,
@@ -372,20 +380,34 @@ impl Session {
         &mut self,
         id: &str,
         imports: Vec<ImportedFunction>,
-    ) -> Result<DocumentParseResult, Error> {
-        self.native_revision = self
-            .native_revision
-            .checked_add(1)
-            .ok_or(Error::Exhausted)?;
+        dependency: bool,
+    ) -> Result<(DocumentParseResult, parser_wasm::host::DocumentCommit), Error> {
+        // A declaration scan must not advance the state-store fence of a
+        // different, still-current attempt in this generation.
+        let revision = match self.documents[id].host_revision {
+            Some(revision) if dependency => revision,
+            _ => {
+                self.native_revision = self
+                    .native_revision
+                    .checked_add(1)
+                    .ok_or(Error::Exhausted)?;
+                self.documents
+                    .get_mut(id)
+                    .ok_or(Error::Closed)?
+                    .host_revision = Some(self.native_revision);
+                self.native_revision
+            }
+        };
         let request = DocumentParseRequest::new(
             &self.project,
             id,
-            self.native_revision,
+            revision,
             self.documents[id].source.clone(),
         );
-        Ok(self.host.parse_document(
+        Ok(self.host.stage_document(
             request,
             DocumentParserConfig {
+                cancellation: self.generation.clone(),
                 imported_functions: imports,
                 ..Default::default()
             },
@@ -406,7 +428,7 @@ impl Session {
         let keys: Vec<_> = self.documents.keys().cloned().collect();
         if keys.len() > 1 {
             for key in &keys {
-                let parsed = self.parse(key, Vec::new())?;
+                let (parsed, _) = self.parse(key, Vec::new(), true)?;
                 collect_definitions(&parsed, &mut imports);
             }
         }
@@ -416,7 +438,7 @@ impl Session {
                 .filter(|item| item.function.document_id != *other)
                 .map(|item| item.function.clone())
                 .collect();
-            let parsed = self.parse(other, dependencies)?;
+            let (parsed, _) = self.parse(other, dependencies, true)?;
             // A valid header may still be navigable when its body is broken.
             // Retain the binding, but require every participant for edits.
             let problems = diagnostics::collect(&parsed).map_err(Error::Mapping)?;
@@ -433,12 +455,13 @@ impl Session {
             });
         }
         imports.retain(|item| item.function.document_id != id);
-        let result = self.parse(
+        let (result, commit) = self.parse(
             id,
             imports.iter().map(|item| item.function.clone()).collect(),
+            false,
         )?;
         let document = &self.documents[id];
-        Ok(Pending(Analysis {
+        let analysis = Analysis {
             input,
             environment: self.environment.clone(),
             version: document.version,
@@ -446,7 +469,8 @@ impl Session {
             result,
             imports,
             import_certificates,
-        }))
+        };
+        Ok(Pending(analysis, commit))
     }
 
     fn accepts(&self, analysis: &Analysis) -> bool {
@@ -465,17 +489,27 @@ impl Session {
     }
 
     /// Reject late work before changing any shared result.
-    pub fn publish(&mut self, Pending(analysis): Pending) -> Option<Arc<Analysis>> {
+    pub fn publish(&mut self, pending: Pending) -> Option<Arc<Analysis>> {
+        self.try_publish(pending).ok().flatten()
+    }
+
+    /// Distinguish an obsolete attempt from failure to commit guest state.
+    pub fn try_publish(&mut self, pending: Pending) -> Result<Option<Arc<Analysis>>, Error> {
+        let Pending(mut analysis, commit) = pending;
         if !self.accepts(&analysis) {
-            return None;
+            return Ok(None);
         }
-        let mut analysis = analysis;
+        analysis.result.state = commit.commit(&mut self.host)?;
         let live = Arc::new(());
         analysis.analysis.publication = Some(Arc::downgrade(&live));
         analysis.analysis.rename_complete &= self.documents.len() == 1;
         let analysis = Arc::new(analysis);
-        self.documents.get_mut(analysis.document())?.published = Some((analysis.clone(), live));
-        Some(analysis)
+        let document = self
+            .documents
+            .get_mut(analysis.document())
+            .ok_or(Error::Closed)?;
+        document.published = Some((analysis.clone(), live));
+        Ok(Some(analysis))
     }
 
     pub fn current(&self, id: &str) -> Option<&Arc<Analysis>> {

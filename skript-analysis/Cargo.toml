@@ -3,6 +3,9 @@ name = "skript-analysis"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+test-child-responses = ["parser-wasm/test-child-responses"]
+
 [dependencies]
 parser-wasm = { path = "../parser-wasm" }
 serde = { version = "1.0.228", features = ["derive"] }

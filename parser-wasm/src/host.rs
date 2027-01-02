@@ -19,6 +19,10 @@ mod ast_tree;
 #[cfg(test)]
 mod cancellation_tests;
 mod capture_requests;
+mod continuation;
+#[cfg(feature = "test-child-responses")]
+#[doc(hidden)]
+pub use continuation::boundary::{before_child_response, observe_generation};
 #[cfg(test)]
 mod capture_view_tests;
 #[cfg(test)]
@@ -68,7 +72,7 @@ mod structure_entry_plans;
 pub use ast_macro::{AstMacroCall, AstMacroRequest, AstMacroResult};
 pub use document::{
     DependencyUnavailableKind, DependencyUnavailableRegion, DocumentCancellationToken, DocumentExecutionStatus,
-    DocumentParseError, DocumentParseRequest, DocumentParseResult, DocumentParseStage,
+    DocumentCommit, DocumentParseError, DocumentParseRequest, DocumentParseResult, DocumentParseStage,
     DocumentParserConfig, ExtensionFaultRegion,
 };
 
@@ -588,7 +592,9 @@ pub enum HostError {
     Cancelled(#[from] skript_parser::ParseCancelled),
     #[error("source mapping failed: {message}")]
     SourceMapping { message: String },
-    #[error("component {component_id} is unavailable: {reason}")]
+    #[error(
+        "component {component_id} is unavailable: {reason}. Reload the component in a fresh host or restart the session."
+    )]
     UnavailableComponent {
         component_id: String,
         reason: String,
@@ -12674,10 +12680,26 @@ impl ParserHost {
                     calls: Vec::new(),
                 }
             } else {
+                if self.active_parse_requests.len().saturating_add(1)
+                    >= self.config.max_parser_rounds
+                {
+                    return Err(HostError::ParserRoundQuotaExceeded {
+                        limit: self.config.max_parser_rounds,
+                    });
+                }
+                let checkpoint = transaction.savepoint()?;
                 self.active_parse_requests.push(key);
                 let result = self.execute_parse_request(transaction, context, &request, component_index);
                 self.active_parse_requests.pop();
-                result?
+                let mut child = result?;
+                // The parent may inspect an unresolved child and still accept
+                // a sibling. Only a successful child contributes writes or
+                // semantic receipts. Observations and budgets survive rollback.
+                if child.wire.status != WitParseResultStatus::Success {
+                    transaction.rollback_to(&checkpoint)?;
+                    child.calls.clear();
+                }
+                child
             };
             validate_parse_result(&request, &result.wire)?;
             node_count = node_count.saturating_add(result.wire.nodes.len());
@@ -13022,6 +13044,12 @@ impl ParserHost {
             .pop()
             .expect("length was checked");
         let validated = validate_parse_result(request, &parsed).and_then(|()| {
+            if parsed.host_token != 0 {
+                return Err(HostError::InvalidParseResult {
+                    parser_id: request.parser_id.clone(),
+                    message: "only the host may issue a parse-result token".into(),
+                });
+            }
             if single_capture {
                 capture_requests::validate_root(&parsed)?;
             }
@@ -13083,6 +13111,36 @@ impl ParserHost {
         #[cfg(test)]
         let _measurement = self.measurement_scope("dispatch.total");
         #[cfg(test)]
+        let measured = self.measurement_scope("dispatch.transaction_savepoint");
+        let base = transaction.savepoint()?;
+        #[cfg(test)]
+        drop(measured);
+        let result = self.dispatch_candidates(
+            transaction,
+            request,
+            capability_id,
+            declaration_tree,
+            entry_scope,
+            &base,
+        );
+        // A quota, trap or cancellation can leave the loop at any stage,
+        // including after a child committed into the speculative overlay.
+        if result.is_err() {
+            transaction.rollback_to(&base)?;
+        }
+        result
+    }
+
+    fn dispatch_candidates(
+        &mut self,
+        transaction: &ParseTransaction,
+        request: DispatchRequest,
+        capability_id: &str,
+        declaration_tree: Option<Arc<ParserRawTree>>,
+        entry_scope: Option<&semantic_proof::entry_scopes::Operation>,
+        dispatch_base: &StateSavepoint,
+    ) -> Result<DispatchResult, HostError> {
+        #[cfg(test)]
         let measured = self.measurement_scope("dispatch.candidate_selection");
         let candidates = self.registry.matching_capability(
             &request.target,
@@ -13090,11 +13148,6 @@ impl ParserHost {
             capability_id,
             Some(&request.payload),
         );
-        #[cfg(test)]
-        drop(measured);
-        #[cfg(test)]
-        let measured = self.measurement_scope("dispatch.transaction_savepoint");
-        let dispatch_base = transaction.savepoint()?;
         #[cfg(test)]
         drop(measured);
         let mut original_payload = {
@@ -13161,13 +13214,7 @@ impl ParserHost {
                     affected_span: None,
                     component_id: entry.manifest.component_id.clone(),
                     subscription_id: candidate.subscription.id.clone(),
-                    error: HostError::UnavailableComponent {
-                        component_id: entry.manifest.component_id.clone(),
-                        reason: entry.disabled_reason.as_ref().map_or_else(
-                            || "component was disabled by an earlier operation".to_owned(),
-                            ToString::to_string,
-                        ),
-                    },
+                    error: unavailable_error(entry),
                 });
                 break;
             }
@@ -13180,13 +13227,10 @@ impl ParserHost {
             let mut parse_results = Vec::new();
             let mut candidate_parse_results = BTreeMap::new();
             let mut continuation_base = None;
+            let mut staged_dynamic = None;
             let mut candidate_semantic_effects = semantic_proof::SemanticEffects::None;
             let (output, state_invocation, dynamic_update) = loop {
-                if let Err(cancelled) = self.check_native_cancellation() {
-                    transaction
-                        .rollback_to(continuation_base.as_ref().unwrap_or(&dispatch_base))?;
-                    return Err(cancelled);
-                }
+                self.check_native_cancellation()?;
                 if calls.len() >= self.config.max_calls_per_dispatch {
                     return Err(HostError::CallQuotaExceeded {
                         limit: self.config.max_calls_per_dispatch,
@@ -13255,7 +13299,11 @@ impl ParserHost {
                     .transpose()?
                     .flatten();
                 let cache_hit = cached_output.is_some();
-                let dynamic_update = if is_dynamic_prepass_phase(request.phase) && capability_id!=crate::CAPABILITY_MACRO_DECLARATIONS {
+                let dynamic_update = if staged_dynamic.is_some() {
+                    staged_dynamic.take()
+                } else if is_dynamic_prepass_phase(request.phase)
+                    && capability_id != crate::CAPABILITY_MACRO_DECLARATIONS
+                {
                     self.dynamic_syntax_registry
                         .as_ref()
                         .map(|registry| {
@@ -13613,42 +13661,47 @@ impl ParserHost {
                         limit: self.config.max_parse_requests_per_hook,
                     });
                 }
-                state_invocation.rollback();
-                drop(dynamic_update);
                 if continuation_base.is_none() {
                     continuation_base = Some(transaction.savepoint()?);
                 }
+                // Later stages see this parent's tentative writes. The parent
+                // still owns every write, including those of accepted children.
+                if !state_invocation.read_write_set().writes.is_empty() {
+                    candidate_semantic_effects = semantic_proof::SemanticEffects::Unbound;
+                }
+                state_invocation.commit()?;
+                staged_dynamic = dynamic_update;
                 let parent_context = hook_payload_parse_context(&payload, &request.context)
                     .map_err(|message| HostError::InvalidParseResult {
                         parser_id: "context inheritance".to_owned(),
                         message,
                     })?;
-                let next_parse_results = match self.execute_parse_requests(
+                // A native child may freeze the current syntax registry.
+                // Keep that snapshot local to the query: a prepass parent
+                // still owns its mutable batch and has not published it yet.
+                let prepass = if staged_dynamic.is_some() {
+                    self.dynamic_syntax_registry
+                        .as_ref()
+                        .map(|registry| registry.savepoint(&document_id, document_revision))
+                        .transpose()?
+                } else {
+                    None
+                };
+                let answers = continuation::query(
+                    self,
                     transaction,
-                    Some(candidate.component_index),
+                    candidate.component_index,
                     &request.context,
                     parent_context.as_ref(),
                     requests,
-                ) {
-                    Ok(results) => {
-                        for result in &results {
-                            candidate_parse_results.insert(result.wire.host_token, result.clone());
-                        }
-                        results
-                            .into_iter()
-                            .map(|result| result.wire)
-                            .collect::<Vec<_>>()
-                    }
-                    Err(error) => {
-                        transaction.rollback_to(
-                            continuation_base
-                                .as_ref()
-                                .expect("the continuation savepoint was just created"),
-                        )?;
-                        return Err(error);
-                    }
-                };
-                parse_results.extend(next_parse_results);
+                );
+                if let (Some(registry), Some(base)) = (&self.dynamic_syntax_registry, prepass) {
+                    registry.abort_document_to(&base)?;
+                }
+                for result in answers? {
+                    candidate_parse_results.insert(result.wire.host_token, result.clone());
+                    parse_results.push(result.wire);
+                }
             };
 
             match {
@@ -13781,7 +13834,7 @@ impl ParserHost {
             .first()
             .map(|failure| extension_failure(failure, fault_phase, fault_target));
         if fault.is_some() {
-            transaction.rollback_to(&dispatch_base)?;
+            transaction.rollback_to(dispatch_base)?;
             payload = original_payload.restore(payload)?;
             effects = empty_effects();
             available_parse_results.clear();

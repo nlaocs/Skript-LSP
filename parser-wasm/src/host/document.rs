@@ -384,7 +384,24 @@ impl ParserHost {
         request: DocumentParseRequest,
         config: DocumentParserConfig,
     ) -> Result<DocumentParseResult, DocumentParseError> {
-        self.parse_document_observed(request, config, None)
+        self.parse_document_observed(request, config, None, None)
+    }
+
+    /// Compute a read-only snapshot without publishing guest state or caches.
+    /// The snapshot owns its frozen syntax. Its state summary is provisional
+    /// until the caller accepts this exact attempt and commits the returned
+    /// transaction. Dropping the transaction discards all staged writes.
+    pub fn stage_document(
+        &mut self,
+        request: DocumentParseRequest,
+        config: DocumentParserConfig,
+    ) -> Result<(DocumentParseResult, DocumentCommit), DocumentParseError> {
+        let mut pending = None;
+        let result = self.parse_document_observed(request, config, None, Some(&mut pending))?;
+        Ok((
+            result,
+            pending.expect("a successful staged parse has a transaction"),
+        ))
     }
 
     /// Runs the same atomic parse while exposing read-only, provisional editing layouts.
@@ -395,7 +412,7 @@ impl ParserHost {
         config: DocumentParserConfig,
         observer: &mut dyn for<'p> FnMut(skript_parser::StructurePreparationEvent<'p>),
     ) -> Result<DocumentParseResult, DocumentParseError> {
-        self.parse_document_observed(request, config, Some(observer))
+        self.parse_document_observed(request, config, Some(observer), None)
     }
 
     fn parse_document_observed(
@@ -405,6 +422,7 @@ impl ParserHost {
         structure_preparation: Option<
             &mut dyn for<'p> FnMut(skript_parser::StructurePreparationEvent<'p>),
         >,
+        deferred: Option<&mut Option<DocumentCommit>>,
     ) -> Result<DocumentParseResult, DocumentParseError> {
         #[cfg(test)]
         let _measurement = self.measurement_scope("document.total");
@@ -566,27 +584,60 @@ impl ParserHost {
         };
         let project_cache_ready = project_frame.as_ref().is_none_or(|frame| frame.lock().ok()
             .is_some_and(|frame| !frame.project_mode || frame.imports_complete));
-        let state = match transaction.commit() {
-            Ok(state) => state,
-            Err(error) => {
-                self.finish_incremental_document(
-                    &request.context.document_id,
-                    request.context.document_revision,
-                    false,
-                );
-                self.rollback_document(&transaction, dynamic_savepoint.as_ref())?;
-                return Err(HostError::from(error).into());
+        let state = if let Some(slot) = deferred {
+            // Read-only consumers use the frozen snapshot in the result.
+            // Neither prepass registrations nor caches may escape a losing
+            // attempt through the mutable host while publication is pending.
+            self.finish_incremental_document(
+                &request.context.document_id,
+                request.context.document_revision,
+                false,
+            );
+            if let (Some(registry), Some(base)) =
+                (&self.dynamic_syntax_registry, &dynamic_savepoint)
+            {
+                registry.abort_document_to(base).map_err(HostError::from)?;
             }
-        };
+            let summary = CommitSummary {
+                writes: 0,
+                read_write_set: transaction.read_write_set().map_err(HostError::from)?,
+            };
+            *slot = Some(DocumentCommit {
+                providers: self.completion_type_certificate(),
+                transaction,
+                cancellation: config.cancellation,
+            });
+            summary
+        } else {
+            let state = match transaction.commit() {
+                Ok(state) => state,
+                Err(error) => {
+                    self.finish_incremental_document(
+                        &request.context.document_id,
+                        request.context.document_revision,
+                        false,
+                    );
+                    self.rollback_document(&transaction, dynamic_savepoint.as_ref())?;
+                    return Err(HostError::from(error).into());
+                }
+            };
 
-        self.allow_body_cache_publication(parsed.semantic_proofs.authenticates_result(&parsed.ast, &parsed.source));
-        self.finish_incremental_document(
-            &request.context.document_id,
-            request.context.document_revision,
-            project_cache_ready && parsed.macro_dependencies_complete && parsed.component_failures.is_empty()
-                && parsed.fault_regions.is_empty()
-                && dependency_unavailable.is_empty(),
-        );
+            self.allow_body_cache_publication(
+                parsed
+                    .semantic_proofs
+                    .authenticates_result(&parsed.ast, &parsed.source),
+            );
+            self.finish_incremental_document(
+                &request.context.document_id,
+                request.context.document_revision,
+                project_cache_ready
+                    && parsed.macro_dependencies_complete
+                    && parsed.component_failures.is_empty()
+                    && parsed.fault_regions.is_empty()
+                    && dependency_unavailable.is_empty(),
+            );
+            state
+        };
 
         Ok(DocumentParseResult {
             dynamic_syntax: parsed.dynamic_syntax,
@@ -987,6 +1038,28 @@ impl ParserHost {
         dynamic_result?;
         state_result?;
         Ok(())
+    }
+}
+
+/// The tentative writes of one staged document. A cancellation, a newer
+/// document revision or a conflicting write prevents publication.
+pub struct DocumentCommit {
+    providers: super::CompletionTypeCertificate,
+    transaction: ParseTransaction,
+    cancellation: DocumentCancellationToken,
+}
+
+impl DocumentCommit {
+    /// Publish once, after the session has checked the owning attempt.
+    pub fn commit(self, host: &mut ParserHost) -> Result<CommitSummary, HostError> {
+        // The provider fence is independent of per-document editor sessions.
+        if self.cancellation.is_cancelled()
+            || !self.providers.is_current()
+            || !Arc::ptr_eq(&self.providers.0, &host.completion_types.0)
+        {
+            return Err(skript_parser::ParseCancelled.into());
+        }
+        Ok(self.transaction.commit()?)
     }
 }
 

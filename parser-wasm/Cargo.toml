@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
+test-child-responses = ["host"]
 default = ["host"]
 host = ["dep:directories", "dep:fancy-regex", "dep:redb", "dep:serde", "dep:serde_json", "dep:sha2", "dep:skript-parser", "dep:syntaxes", "dep:url", "dep:wasmtime"]
 

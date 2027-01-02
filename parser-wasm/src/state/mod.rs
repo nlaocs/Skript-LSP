@@ -437,6 +437,7 @@ impl RevisionKey {
 #[derive(Default)]
 struct ProjectState {
     documents: BTreeMap<String, BTreeMap<NamespaceKey, BTreeMap<String, StateValue>>>,
+    document_revisions: BTreeMap<String, BTreeMap<NamespaceKey, u64>>,
     project: BTreeMap<NamespaceKey, BTreeMap<String, StateValue>>,
     persistent: Option<PersistentProject>,
     revisions: BTreeMap<RevisionKey, u64>,
@@ -646,6 +647,7 @@ impl StateStore {
         inner.latest_document_revisions.remove(&key);
         if let Some(project) = inner.projects.get_mut(&project_uri) {
             project.documents.remove(document_id);
+            project.document_revisions.remove(document_id);
         }
         Ok(true)
     }
@@ -741,7 +743,7 @@ impl ParseTransactionInner {
         if let Some(revision) = self.current_revisions.get(key) {
             return Ok(*revision);
         }
-        let revision = store.committed_revision(&self.project_uri, key)?;
+        let revision = store.committed_revision(&self.project_uri, &self.document_id, key)?;
         Arc::make_mut(&mut self.base_revisions).insert(key.clone(), revision);
         Arc::make_mut(&mut self.current_revisions).insert(key.clone(), revision);
         Ok(revision)
@@ -912,7 +914,7 @@ impl ParseTransaction {
             if matches!(key.scope, StateScope::Invocation | StateScope::Parse) {
                 continue;
             }
-            if store.committed_revision(&parse.project_uri, key)? != *expected {
+            if store.committed_revision(&parse.project_uri, &parse.document_id, key)? != *expected {
                 return Err(StateError::TransactionConflict {
                     namespace: key.namespace.name().to_owned(),
                 });
@@ -1494,8 +1496,18 @@ impl StateStoreInner {
     fn committed_revision(
         &mut self,
         project_uri: &str,
+        document_id: &str,
         key: &RevisionKey,
     ) -> Result<u64, StateError> {
+        if key.scope == StateScope::Document {
+            return Ok(self
+                .projects
+                .get(project_uri)
+                .and_then(|project| project.document_revisions.get(document_id))
+                .and_then(|versions| versions.get(&key.namespace))
+                .copied()
+                .unwrap_or(0));
+        }
         if key.scope == StateScope::PersistentProject {
             self.ensure_persistent(project_uri)?;
         }
@@ -1560,6 +1572,18 @@ impl StateStoreInner {
             committed = committed.saturating_add(1);
         }
         for key in touched {
+            // A different document writing the same private key cannot
+            // conflict with this transaction. Shared project scopes still do.
+            if key.scope == StateScope::Document {
+                let revision = project
+                    .document_revisions
+                    .entry(document_id.to_owned())
+                    .or_default()
+                    .entry(key.namespace)
+                    .or_default();
+                *revision = revision.saturating_add(1);
+                continue;
+            }
             let revision = if key.scope == StateScope::PersistentProject {
                 project
                     .persistent
